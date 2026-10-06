@@ -1,0 +1,12 @@
+{
+    "Version": "1.2",
+    "Data": {
+        "Source": "d:\\unrealprojects\\uavsimulation\\flightcomputer\\pch.h",
+        "ProvidedModule": "",
+        "Includes": [
+            "d:\\unrealprojects\\uavsimulation\\flightcomputer\\framework.h"
+        ],
+        "ImportedModules": [],
+        "ImportedHeaderUnits": []
+    }
+}
