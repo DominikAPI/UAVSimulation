@@ -1,0 +1,15 @@
+{
+    "version": 1,
+    "revision": 0,
+    "rules": [
+        {
+            "primary-output": "FlightComputer\\x64\\Debug\\FlightComputerTypes.obj",
+            "outputs": [
+                "FlightComputer\\x64\\Debug\\FlightComputerTypes.h.obj.dt.module.json",
+                "FlightComputer\\x64\\Debug\\FlightComputerTypes.h.obj.dt.d.json",
+                "FlightComputer\\x64\\Debug\\FlightComputer.pch"
+            ],
+            "requires": []
+        }
+    ]
+}

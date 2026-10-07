@@ -1,7 +1,7 @@
 #include "FlightComputer.h"
 
 namespace FlightComputer {
-	FlightComputer::FlightComputer::FlightComputer() : initialized(false)
+	FlightComputer::FlightComputer() : initialized(false)
 	{}
 
 	void FlightComputer::Initialize()
@@ -13,10 +13,18 @@ namespace FlightComputer {
 	{
 		ControlOutput output;
 
-		output.aileron = 0.0F;
-		output.elevator = 0.0F;
-		output.rudder = 0.0F;
-		output.throttle = 1.0F;
+		output.aileron = 0.2F;
+		output.elevator = -0.1F;
+		output.rudder = 0.05F;
+		
+		if (input.airspeed < command.desiredAirspeed) 
+		{
+			output.throttle = 1.0F;
+		}
+		else 
+		{
+			output.throttle = 0.0F;
+		}		
 
 		return output;
 	}

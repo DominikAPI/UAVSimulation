@@ -6,8 +6,7 @@
             "primary-output": "x64\\Release\\Quaternion.obj",
             "outputs": [
                 "x64\\Release\\Quaternion.cpp.obj.dt.module.json",
-                "x64\\Release\\Quaternion.cpp.obj.dt.d.json",
-                "x64\\Release\\FlightComputer.pch"
+                "x64\\Release\\Quaternion.cpp.obj.dt.d.json"
             ],
             "requires": []
         }

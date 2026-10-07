@@ -23,6 +23,18 @@ private:
 	float ForwardSpeed;
 	float MaxAcceleration;
 	float MaxForwardSpeed;
+
+	float MaxRollRate;
+	float MaxPitchRate;
+	float MaxYawRate;
+
+	FlightComputer::Vector3 ToNED(const FVector& unrealVector) const;
+
+	FlightComputer::Quaternion ToNED(const FQuat& unrealRotation) const;
+
+	FVector ToUnreal(const FlightComputer::Vector3& NEDVector) const;
+
+	FQuat ToUnreal(const FlightComputer::Quaternion& NEDRotation) const;
 	
 public:	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UAV")
