@@ -3,26 +3,33 @@
 
 #include "UAVActor.h"
 
+#include "ThrustComponent.h"
+#include "DragComponent.h"
+#include "LiftComponent.h"
+#include "AeroMomentsComponent.h"
+
+#include "AeroState.h"
+
+#include "Engine/Engine.h"
+
 // Sets default values
 AUAVActor::AUAVActor()
 {
  	// Set this actor to call Tick() every frame.  You can turn this off to improve performance if you don't need it.
 	PrimaryActorTick.bCanEverTick = true;
+	bAsyncPhysicsTickEnabled = true;
+
 	FlightComputer.Initialize();
 
-	Root = CreateDefaultSubobject<USceneComponent>(TEXT("RootComponent"));
-	RootComponent = Root;
-
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
-	Mesh->SetupAttachment(Root);
+	RootComponent = Mesh;
 
-	ForwardSpeed = 0.0F;
-	MaxAcceleration = 1000.0F;
-	MaxForwardSpeed = 10000.0F;
+	Thrust = CreateDefaultSubobject<UThrustComponent>(TEXT("Thrust"));
+	Drag = CreateDefaultSubobject<UDragComponent>(TEXT("Drag"));
+	Lift = CreateDefaultSubobject<ULiftComponent>(TEXT("Lift"));
+	Moments = CreateDefaultSubobject<UAeroMomentsComponent>(TEXT("Moments"));
 
-	MaxRollRate = FMath::DegreesToRadians(90.0F);
-	MaxPitchRate = FMath::DegreesToRadians(45.0F);
-	MaxYawRate = FMath::DegreesToRadians(45.0F);
+	Mesh->SetSimulatePhysics(true);
 }
 
 // Called when the game starts or when spawned
@@ -30,7 +37,12 @@ void AUAVActor::BeginPlay()
 {
 	Super::BeginPlay();
 
-	//Mesh->SetWorldScale3D(FVector(0.005, 0.005, 0.005));
+	Mesh->SetLinearDamping(0.0f);
+	Mesh->SetAngularDamping(0.0f);
+	Mesh->SetEnableGravity(true);
+	Mesh->SetWorldScale3D(FVector(0.15, 0.15, 0.15));
+
+	ApplyInitialState();
 }
 
 FlightComputer::Vector3 AUAVActor::ToNED(const FVector& unrealVector) const
@@ -78,22 +90,48 @@ FQuat AUAVActor::ToUnreal(const FlightComputer::Quaternion& NEDRotation) const
 // Called every frame
 void AUAVActor::Tick(float DeltaTime)
 {
-	Super::Tick(DeltaTime);
+	Super::Tick(DeltaTime);	
 
-	const FlightComputer::Vector3 position =
-		ToNED(GetActorLocation());
+	const FAeroState Aero = FAeroState::Compute(Mesh, WindVelocityMS, OriginAltitudeM);
+	if (!Aero.bValid)
+	{
+		return;
+	}
 
-	const FlightComputer::Vector3 velocity =
-		ToNED(GetVelocity());
+	const float AlphaDeg = FMath::RadiansToDegrees(Aero.AlphaRad);
+	const float LiftN = Lift->GetLastLiftN();
+	const float LoadFactor = LiftN / (Mesh->GetMass() * 9.80665f);
+	const bool bStalled = FMath::Abs(Lift->GetLastStallDepth()) > 0.01f;
 
-	const FlightComputer::Quaternion attitude =
-		ToNED(GetActorQuat());
+	GEngine->AddOnScreenDebugMessage(1, 0.0f, bStalled ? FColor::Red : FColor::Green,
+		FString::Printf(TEXT("V %.1f m/s | Alt %.0f m | Alpha %.1f deg | CL %.2f | n %.2f g %s"),
+			Aero.AirspeedMS, Aero.AltitudeM, AlphaDeg, Lift->GetLastLiftCoefficient(), LoadFactor,
+			bStalled ? TEXT("| STALL") : TEXT("")));
 
-	const Float32 altitude =
-		static_cast<Float32>(-position.z);
+	UE_LOG(LogTemp, Log, TEXT("V %.1f m/s | Alt %.0f m | Alpha %.1f deg | CL %.2f | n %.2f g %s"),
+		Aero.AirspeedMS, Aero.AltitudeM, AlphaDeg, Lift->GetLastLiftCoefficient(), LoadFactor,
+		bStalled ? TEXT("| STALL") : TEXT(""));
+}
 
-	const Float32 airspeed =
-		velocity.Magnitude();
+void AUAVActor::ApplyInitialState()
+{
+	Mesh->SetPhysicsLinearVelocity(GetActorForwardVector() * InitialAirspeedMS * 100.0); // m/s -> cm/s
+	Mesh->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+}
+
+void AUAVActor::AsyncPhysicsTickActor(float DeltaTime, float SimTime)
+{
+	Super::AsyncPhysicsTickActor(DeltaTime, SimTime);
+
+	const FlightComputer::Vector3 position = ToNED(GetActorLocation());
+
+	const FlightComputer::Vector3 velocity = ToNED(GetVelocity());
+
+	const FlightComputer::Quaternion attitude = ToNED(GetActorQuat());
+
+	const Float32 altitude = static_cast<Float32>(-position.z);
+
+	const Float32 airspeed = velocity.Magnitude();
 
 	FlightComputer::FlightComputerInput input =
 	{
@@ -111,50 +149,33 @@ void AUAVActor::Tick(float DeltaTime)
 		0.0F,   // desiredRoll
 		0.0F,   // desiredPitch
 		0.0F,   // desiredHeading
-		50.0F  // desiredAirspeed
+		100.0F  // desiredAirspeed
 	};
 
-	const FlightComputer::ControlOutput output =
+	const FlightComputer::ControlOutput Output =
 		FlightComputer.Update(
 			input,
 			command,
 			static_cast<Float32>(DeltaTime));
 
-	ForwardSpeed += output.throttle * MaxAcceleration * DeltaTime;
-	ForwardSpeed = FMath::Min(ForwardSpeed, MaxForwardSpeed);
-
-	const float RollRate =
-		output.aileron * MaxRollRate;
-
-	const float PitchRate =
-		output.elevator * MaxPitchRate;
-
-	const float YawRate =
-		output.rudder * MaxYawRate;
-
-	const FVector AngularVelocity(
-		RollRate,
-		PitchRate,
-		-YawRate);
-
-	const float AngularSpeed = AngularVelocity.Size();
-
-	if (AngularSpeed > KINDA_SMALL_NUMBER)
-	{
-		const FVector RotationAxis = AngularVelocity / AngularSpeed;
-
-		const FQuat DeltaRotation(
-			RotationAxis,
-			AngularSpeed * DeltaTime);
-
-		SetActorRotation(
-			GetActorQuat() * DeltaRotation);
-	}
-
-	const FVector ForwardDirection =
-		GetActorForwardVector();
-
-	AddActorWorldOffset(
-		ForwardDirection * ForwardSpeed * DeltaTime);
+	UpdateFlightDynamics(Output, DeltaTime);
 }
 
+void AUAVActor::UpdateFlightDynamics(const FlightComputer::ControlOutput& Output, float DeltaTime)
+{
+
+	UE_LOG(LogTemp, Log, TEXT("Cmd: ail %.2f elev %.2f rud %.2f thr %.2f"),
+		Output.aileron, Output.elevator, Output.rudder, Output.throttle);
+
+	const FAeroState Aero = FAeroState::Compute(Mesh, WindVelocityMS, OriginAltitudeM);
+	if (!Aero.bValid)
+	{
+		return;
+	}
+
+	const FLiftCoefficients Coeff = Lift->ApplyForce(Mesh, Aero, Wing);
+	Thrust->ApplyForce(Output.throttle, Mesh, Aero, DeltaTime);
+	Drag->ApplyForce(Mesh, Aero, Wing, DeltaTime, Coeff.CDLift, Output.speedbrake);
+	Moments->ApplyMoments(Mesh, Aero, Wing, Output.aileron, Output.elevator, Output.rudder,
+		Coeff.SignedStallDepth, DeltaTime);
+}

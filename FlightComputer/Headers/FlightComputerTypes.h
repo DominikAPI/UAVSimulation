@@ -50,6 +50,9 @@ namespace FlightComputer
 
         //Normalized throttle command in range [0, 1]
         Float32 throttle;
+
+        // Normalized speed brake command in range [0, 1]
+        Float32 speedbrake;
     };
 
     struct FlightComputerConfig

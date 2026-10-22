@@ -13,18 +13,23 @@ namespace FlightComputer {
 	{
 		ControlOutput output;
 
-		output.aileron = 0.2F;
-		output.elevator = -0.1F;
-		output.rudder = 0.05F;
+		output.aileron = 0.0F;
+		output.elevator = 0.1F;
+		output.rudder = 0.0F;
 		
+		output.throttle = 0.0F;
+
 		if (input.airspeed < command.desiredAirspeed) 
 		{
 			output.throttle = 1.0F;
 		}
-		else 
+
+		output.speedbrake = 0.0F;
+
+		if (input.airspeed > command.desiredAirspeed + 5.0F)
 		{
-			output.throttle = 0.0F;
-		}		
+			output.speedbrake = 1.0F;
+		}
 
 		return output;
 	}
