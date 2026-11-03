@@ -3,18 +3,16 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "DragComponent.generated.h"
 
-struct FAeroState;
-struct FWingGeometry;
+#include "AeroState.h"
+#include "WingGeometry.h"
+
+#include "DragComponent.generated.h"
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class UAVSIMULATION_API UDragComponent : public UActorComponent
 {
 	GENERATED_BODY()
-
-private:
-	float SpeedBrakeDeployment;
 
 public:
 	UDragComponent();
@@ -35,9 +33,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Drag|Speed Brake", meta = (ClampMin = "0.1"))
 	float SpeedBrakeTravelTimeS = 1.5f;
 
-	void ApplyForce(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing,
+	/** Computes the drag force. Does not apply it. */
+	void ComputeForce(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 		float DeltaTime, float LiftDependentCD = 0.0f, float SpeedBrakeCmd = 0.0f);
 
 	/** Actual (post-actuator) deployment, 0 = retracted, 1 = fully deployed. */
 	float GetSpeedBrakeDeployment() const { return SpeedBrakeDeployment; }
+	FVector GetLastForceWorldN() const { return LastForceWorldN; }
+
+private:
+	float SpeedBrakeDeployment = 0.0f;
+	FVector LastForceWorldN = FVector::ZeroVector;
 };

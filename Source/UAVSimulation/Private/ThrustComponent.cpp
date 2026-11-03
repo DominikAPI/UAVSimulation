@@ -1,17 +1,17 @@
 // ThrustComponent.cpp
 #include "ThrustComponent.h"
 
-#include "AeroState.h"
-
-
 UThrustComponent::UThrustComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
 }
 
-void UThrustComponent::ApplyForce(float Throttle, UPrimitiveComponent* Body, const FAeroState& Aero, float DeltaTime)
+void UThrustComponent::ComputeForce(float Throttle, const FCustomRigidBodyState& Body, const FAeroState& Aero, float DeltaTime)
 {
-	if (!IsValid(Body) || !Body->IsSimulatingPhysics() || !Aero.bValid)
+	LastForceWorldN = FVector::ZeroVector;
+	LastTorqueWorldNm = FVector::ZeroVector;
+
+	if (!Aero.bValid)
 	{
 		return;
 	}
@@ -29,17 +29,11 @@ void UThrustComponent::ApplyForce(float Throttle, UPrimitiveComponent* Body, con
 
 	// Thrust lapses with air density.
 	const double DensityRatio = Aero.AirDensity / FAeroState::SeaLevelDensity;
-	CurrentThrustN = MaxThrustN * CurrentThrottle * FMath::Pow(DensityRatio, (double)DensityExponent);
+	CurrentThrustN = MaxThrustN * CurrentThrottle * FMath::Pow(DensityRatio, static_cast<double>(DensityExponent));
 
-	// N -> Unreal force units (kg*cm/s^2).
-	const FVector ForceUU = Body->GetForwardVector() * CurrentThrustN * 100.0;
+	LastForceWorldN = Body.Forward() * CurrentThrustN;
 
-	if (EngineOffsetLocal.IsNearlyZero())
-	{
-		Body->AddForce(ForceUU);
-	}
-	else
-	{
-		Body->AddForceAtLocation(ForceUU, Body->GetComponentTransform().TransformPosition(EngineOffsetLocal));
-	}
+	// Torque from an offset thrust line: r (m) x F (N) = N*m.
+	const FVector LeverArmM = Body.ToWorld(EngineOffsetLocal) / 100.0;
+	LastTorqueWorldNm = FVector::CrossProduct(LeverArmM, LastForceWorldN);
 }

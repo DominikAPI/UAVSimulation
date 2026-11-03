@@ -1,7 +1,9 @@
 #pragma once
 
 #include "FlightComputer.h"
+
 #include "WingGeometry.h"
+#include "AeroState.h"
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
@@ -11,7 +13,35 @@ class UThrustComponent;
 class UDragComponent;
 class ULiftComponent;
 class UAeroMomentsComponent;
-struct FWingGeometry;
+
+/** One physics step of flight data, recorded on the physics thread. */
+struct FFlightTelemetry
+{
+	double SimTimeS = 0.0;
+	double AirspeedMS = 0.0;
+	double AltitudeM = 0.0;
+	double AlphaDeg = 0.0;
+	double BetaDeg = 0.0;
+	double PitchDeg = 0.0;
+	double RollDeg = 0.0;
+	double FlightPathDeg = 0.0;
+	double PitchRateDegS = 0.0;
+	double CL = 0.0;
+	double Cm = 0.0;
+	double LoadFactor = 0.0;
+	double CommandedLoadFactor = 1.0;
+	double ElevatorCmd = 0.0;
+	double ElevatorDeflection = 0.0;
+	double ThrustN = 0.0;
+	double DragN = 0.0;
+	double RollRateDegS = 0.0;
+	double CommandedRollRateDegS = 0.0;
+	double AileronDeflection = 0.0;
+	double RudderDeflection = 0.0;
+	double YawRateDegS = 0.0;
+	bool bStalled = false;
+	bool bLimitActive = false;
+};
 
 UCLASS()
 class UAVSIMULATION_API AUAVActor : public AActor
@@ -20,19 +50,20 @@ class UAVSIMULATION_API AUAVActor : public AActor
 
 private:
 
-	FlightComputer::FlightComputer FlightComputer;
+	FlightComputer::FlightComputer FlightComputerUnit;
+	FCriticalSection CommandLock;
+	FlightComputer::FlightCommand PendingCommand = { 
+		1.0F, //pitch
+		0.0F, //roll
+		0.0F, //yaw
+		1.0F, //throttle
+		0.0F  //speedbrake
+	};
 
-	float ForwardSpeed;
-	float MaxAcceleration;
-	float MaxForwardSpeed;
+	float TestTimer = 0.0f;
 
-	float MaxRollRate;
-	float MaxPitchRate;
-	float MaxYawRate;
-
-	float MaxRollTorque;
-	float MaxPitchTorque;
-	float MaxYawTorque;
+	FVector LastSpecificForceBody = FVector(0.0, 0.0, 9.80665);
+	bool bStructuralFailure = false;
 
 	FlightComputer::Vector3 ToNED(const FVector& unrealVector) const;
 
@@ -41,6 +72,20 @@ private:
 	FVector ToUnreal(const FlightComputer::Vector3& NEDVector) const;
 
 	FQuat ToUnreal(const FlightComputer::Quaternion& NEDRotation) const;
+
+	void ApplyInitialState();
+
+	FlightComputer::FlightComputerInput BuildFlightComputerInput(const FCustomRigidBodyState& Body, const FAeroState& Aero) const;
+
+	void UpdateFlightDynamics(const FlightComputer::ControlOutput& Output, const FCustomRigidBodyState& Body,
+		const FAeroState& Aero, float DeltaTime, FVector& OutForceN, FVector& OutTorqueNm);
+
+	void RecordTelemetry(double SimTime, const FCustomRigidBodyState& Body, const FAeroState& Aero,
+		const FlightComputer::ControlOutput& Output);
+
+	FCriticalSection TelemetryLock;
+	FFlightTelemetry LatestTelemetry;
+	uint32 TelemetryStepCounter = 0;
 	
 public:
 	// Sets default values for this actor's properties
@@ -67,15 +112,25 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Environment")
 	FVector WindVelocityMS = FVector::ZeroVector;
 
-	/** Altitude above sea level of the Unreal world Z = 0 plane, in meters. */
-	UPROPERTY(EditAnywhere, Category = "Environment")
-	double OriginAltitudeM = 0.0;
+	UPROPERTY(EditAnywhere, Category = "Structure")
+	float OriginAltitudeM = 0;
+
+	/** Ultimate load = 1.5 x limit load (standard safety factor). */
+	UPROPERTY(EditAnywhere, Category = "Structure")
+	float UltimatePositiveLoadFactor = 11.25f;
+
+	UPROPERTY(EditAnywhere, Category = "Structure")
+	float UltimateNegativeLoadFactor = 4.5f;
 
 	UPROPERTY(EditAnywhere, Category = "Demo")
-	float InitialAirspeedMS = 50.0f;
+	float InitialAirspeedMS = 100.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Demo")
-	float InitialAltitudeM = 1000.0f;
+	UPROPERTY(EditAnywhere, Category = "Debug")
+	bool bLogTelemetry = true;
+
+	/** Log every Nth physics step (1 = every step). */
+	UPROPERTY(EditAnywhere, Category = "Debug", meta = (ClampMin = "1"))
+	int32 LogEveryNSteps = 1;
 
 protected:
 	// Called when the game starts or when spawned
@@ -87,9 +142,8 @@ public:
 
 	virtual void AsyncPhysicsTickActor(float DeltaTime, float SimTime) override;
 
-private:
-	void ApplyInitialState();
+	/** Called by the AI (game thread). */
+	void SetFlightCommand(const FlightComputer::FlightCommand& NewCommand);
 
-	void UpdateFlightDynamics(const FlightComputer::ControlOutput& Output, float DeltaTime);
-
+	bool HasStructuralFailure() const { return bStructuralFailure; }
 };

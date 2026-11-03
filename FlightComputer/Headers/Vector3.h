@@ -1,7 +1,7 @@
 #ifndef VECTOR3_H
 #define VECTOR3_H
 
-#include "JsfTypes.h"
+#include "jsfTypes.h"
 
 namespace FlightComputer {
 

@@ -2,8 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "AeroState.h"
+
 #include "WingGeometry.h"
+#include "AeroState.h"
+
 #include "AeroMomentsComponent.generated.h"
 
 /** Aerodynamic moments (pitch/roll/yaw), side force and control surface actuators. */
@@ -96,10 +98,11 @@ public:
 	float CyBeta = -0.6f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moments|Pitch", meta = (ClampMin = "0.0"))
-	float StallPitchBreakCm = 0.35f;
+	float StallPitchBreakCm = 0.12f;
 
-	/** Commands are normalized: elevator +1 = nose up, aileron +1 = roll right, rudder +1 = nose right. */
-	void ApplyMoments(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing,
+	/** Computes moments and side force. Does not apply them.
+	 *  Commands are normalized: elevator +1 = nose up, aileron +1 = roll right, rudder +1 = nose right. */
+	void ComputeMoments(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 		float AileronCmd, float ElevatorCmd, float RudderCmd, float SignedStallDepth, float DeltaTime);
 
 	/** Actual (post-servo) deflections, normalized [-1, 1]. */
@@ -107,10 +110,20 @@ public:
 	float GetAileronDeflection() const { return AileronDeflection; }
 	float GetRudderDeflection() const { return RudderDeflection; }
 
+	FVector GetLastTorqueWorldNm() const { return LastTorqueWorldNm; }
+	FVector GetLastSideForceWorldN() const { return LastSideForceWorldN; }
+	double GetLastCm() const { return LastCm; }
+	double GetLastPitchMomentNm() const { return LastPitchMomentNm; }
+
 private:
 	static float StepActuator(float Current, float Target, float DeltaTime, float TimeConstantS, float RateLimitPerS);
 
 	float ElevatorDeflection = 0.0f;
 	float AileronDeflection = 0.0f;
 	float RudderDeflection = 0.0f;
+
+	FVector LastTorqueWorldNm = FVector::ZeroVector;
+	FVector LastSideForceWorldN = FVector::ZeroVector;
+	double LastCm = 0.0;
+	double LastPitchMomentNm = 0.0;
 };

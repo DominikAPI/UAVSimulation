@@ -3,9 +3,11 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+
+#include "AeroState.h"
+
 #include "ThrustComponent.generated.h"
 
-struct FAeroState;
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class UAVSIMULATION_API UThrustComponent : public UActorComponent
@@ -31,12 +33,17 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Thrust")
 	FVector EngineOffsetLocal = FVector::ZeroVector;
 
-	void ApplyForce(float Throttle, UPrimitiveComponent* Body, const FAeroState& Aero, float DeltaTime);
+	/** Computes thrust force and torque. Does not apply them. */
+	void ComputeForce(float Throttle, const FCustomRigidBodyState& Body, const FAeroState& Aero, float DeltaTime);
 
 	float GetCurrentThrottle() const { return CurrentThrottle; }
 	float GetCurrentThrustN() const { return CurrentThrustN; }
+	FVector GetLastTorqueWorldNm() const { return LastTorqueWorldNm; }
+	FVector GetLastForceWorldN() const { return LastForceWorldN; }
 
 private:
 	float CurrentThrottle = 0.0f; // after spool-up lag
 	float CurrentThrustN = 0.0f;
+	FVector LastTorqueWorldNm = FVector::ZeroVector;
+	FVector LastForceWorldN = FVector::ZeroVector;
 };

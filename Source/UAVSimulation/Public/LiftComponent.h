@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 
+#include "AeroState.h"
+#include "WingGeometry.h"
+
 #include "LiftComponent.generated.h"
 
-struct FAeroState;
-struct FWingGeometry;
+
 
 /** Angle-of-attack dependent aerodynamic coefficients. */
 struct FLiftCoefficients
@@ -42,18 +44,14 @@ public:
 
 	/** Angle range (deg) over which the stall pitch break builds up. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lift|Stall", meta = (ClampMin = "0.5", ClampMax = "15.0"))
-	float StallTransitionDeg = 4.0f;
+	float StallTransitionDeg = 6.0f;
 
 	/** Flat-plate drag coefficient at 90 deg. Rough value for a finite wing: 1.11 + 0.018 * AR. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lift|Stall", meta = (ClampMin = "0.5"))
 	float PostStallMaxDragCoefficient = 1.25f;
 
-	/** Structural safety clamp on lift, in multiples of weight. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lift", meta = (ClampMin = "1.0"))
-	float MaxLoadFactor = 9.0f;
-
 	/** Applies lift to the body and returns the coefficients used (feed CDLift to the drag, stall depth to the moments). */
-	FLiftCoefficients ApplyForce(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing);
+	FLiftCoefficients ComputeForce(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing);
 
 	FLiftCoefficients ComputeCoefficients(float AlphaRad, const FWingGeometry& Wing) const;
 
@@ -63,8 +61,10 @@ public:
 	float GetLastLiftCoefficient() const { return LastCoefficients.CL; }
 	float GetLastStallDepth() const { return LastCoefficients.SignedStallDepth; }
 	float GetLastLiftN() const { return LastLiftN; }
+	FVector GetLastForceWorldN() const { return LastForceWorldN; }
 
 private:
 	FLiftCoefficients LastCoefficients;
 	float LastLiftN = 0.0f;
+	FVector LastForceWorldN = FVector::ZeroVector;
 };

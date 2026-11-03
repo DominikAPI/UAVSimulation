@@ -19,10 +19,15 @@ float UAeroMomentsComponent::StepActuator(float Current, float Target, float Del
 	return Current + FMath::Clamp(Desired - Current, -MaxStep, MaxStep);
 }
 
-void UAeroMomentsComponent::ApplyMoments(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing,
+void UAeroMomentsComponent::ComputeMoments(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 	float AileronCmd, float ElevatorCmd, float RudderCmd, float SignedStallDepth, float DeltaTime)
 {
-	if (!IsValid(Body) || !Body->IsSimulatingPhysics() || !Aero.bValid)
+	LastTorqueWorldNm = FVector::ZeroVector;
+	LastSideForceWorldN = FVector::ZeroVector;
+	LastCm = 0.0;
+	LastPitchMomentNm = 0.0;
+
+	if (!Aero.bValid)
 	{
 		return;
 	}
@@ -35,12 +40,12 @@ void UAeroMomentsComponent::ApplyMoments(UPrimitiveComponent* Body, const FAeroS
 	RudderDeflection = StepActuator(RudderDeflection, RudderCmd, DeltaTime, ServoTimeConstantS,
 		ServoRateLimitDegPerS / MaxRudderDeflectionDeg);
 
-	const double DeltaE = ElevatorDeflection * FMath::DegreesToRadians(MaxElevatorDeflectionDeg);
-	const double DeltaA = AileronDeflection * FMath::DegreesToRadians(MaxAileronDeflectionDeg);
-	const double DeltaR = RudderDeflection * FMath::DegreesToRadians(MaxRudderDeflectionDeg);
+	const double DeltaE = ElevatorDeflection * FMath::DegreesToRadians(static_cast<double>(MaxElevatorDeflectionDeg));
+	const double DeltaA = AileronDeflection * FMath::DegreesToRadians(static_cast<double>(MaxAileronDeflectionDeg));
+	const double DeltaR = RudderDeflection * FMath::DegreesToRadians(static_cast<double>(MaxRudderDeflectionDeg));
 
 	// Linear derivative models only hold for moderate angles.
-	const double MaxAngle = FMath::DegreesToRadians(MaxLinearAngleDeg);
+	const double MaxAngle = FMath::DegreesToRadians(static_cast<double>(MaxLinearAngleDeg));
 	const double Alpha = FMath::Clamp(Aero.AlphaRad, -MaxAngle, MaxAngle);
 	const double Beta = FMath::Clamp(Aero.BetaRad, -MaxAngle, MaxAngle);
 
@@ -53,7 +58,8 @@ void UAeroMomentsComponent::ApplyMoments(UPrimitiveComponent* Body, const FAeroS
 	const double RHat = Aero.YawRateRad * Span / (2.0 * V);
 
 	const double Cm = Cm0 + CmAlpha * Alpha + CmQ * QHat + CmElevator * DeltaE
-		- StallPitchBreakCm * SignedStallDepth;	const double Cl = ClBeta * Beta + ClP * PHat + ClR * RHat + ClAileron * DeltaA;
+		- StallPitchBreakCm * SignedStallDepth;
+	const double Cl = ClBeta * Beta + ClP * PHat + ClR * RHat + ClAileron * DeltaA;
 	const double Cn = CnBeta * Beta + CnP * PHat + CnR * RHat + CnAileron * DeltaA + CnRudder * DeltaR;
 	const double Cy = CyBeta * Beta;
 
@@ -63,16 +69,11 @@ void UAeroMomentsComponent::ApplyMoments(UPrimitiveComponent* Body, const FAeroS
 	const double YawMomentNm = QS * Span * Cn;    // nose right positive
 	const double SideForceN = QS * Cy;            // along body +Y (right)
 
-	// Aerospace moments -> Unreal body-frame torque (left-handed, see FAeroState::Compute),
-	// then to world frame and N*m -> kg*cm^2/s^2 (x 100 x 100).
+	LastCm = Cm;
+	LastPitchMomentNm = PitchMomentNm;
+
+	// Aerospace moments -> Unreal body-frame torque (left-handed, see FAeroState::Compute) -> world.
 	const FVector TorqueBodyNm(-RollMomentNm, -PitchMomentNm, YawMomentNm);
-	const FVector TorqueWorldUU = Body->GetComponentTransform().TransformVectorNoScale(TorqueBodyNm) * 1.0e4;
-	Body->AddTorqueInRadians(TorqueWorldUU);
-
-	UE_LOG(LogTemp, Log,
-		TEXT("ELEV defl %.2f | Cm: c0 %.3f alpha %.3f q %.3f elev %.3f => %.3f | M %.0f Nm | Tbody.Y %.0f | pitch %.1f deg | q %.2f rad/s"),
-		ElevatorDeflection, Cm0, CmAlpha * Alpha, CmQ * QHat, CmElevator * DeltaE, Cm,
-		PitchMomentNm, TorqueBodyNm.Y, Body->GetComponentRotation().Pitch, Aero.PitchRateRad);
-
-	Body->AddForce(Body->GetRightVector() * SideForceN * 100.0);
+	LastTorqueWorldNm = Body.ToWorld(TorqueBodyNm);
+	LastSideForceWorldN = Body.Right() * SideForceN;
 }

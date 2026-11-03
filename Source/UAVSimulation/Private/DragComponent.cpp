@@ -1,7 +1,5 @@
+// DragComponent.cpp
 #include "DragComponent.h"
-
-#include "WingGeometry.h"
-#include "AeroState.h"
 
 
 UDragComponent::UDragComponent()
@@ -9,10 +7,12 @@ UDragComponent::UDragComponent()
 	PrimaryComponentTick.bCanEverTick = false;
 }
 
-void UDragComponent::ApplyForce(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing,
+void UDragComponent::ComputeForce(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 	float DeltaTime, float LiftDependentCD, float SpeedBrakeCmd)
 {
-	if (!IsValid(Body) || !Body->IsSimulatingPhysics() || !Aero.bValid)
+	LastForceWorldN = FVector::ZeroVector;
+
+	if (!Aero.bValid)
 	{
 		return;
 	}
@@ -28,16 +28,17 @@ void UDragComponent::ApplyForce(UPrimitiveComponent* Body, const FAeroState& Aer
 	}
 
 	// Panel projected area ~ sin(panel angle).
-	const double MaxAngleRad = FMath::DegreesToRadians(SpeedBrakeMaxAngleDeg);
+	const double MaxAngleRad = FMath::DegreesToRadians(static_cast<double>(SpeedBrakeMaxAngleDeg));
 	const double ProjectedFraction = FMath::Sin(SpeedBrakeDeployment * MaxAngleRad) / FMath::Sin(MaxAngleRad);
 	const double BrakeCD = SpeedBrakeMaxDeltaCD * ProjectedFraction;
 
 	double DragN = Aero.DynamicPressure * Wing.AreaM2 * (ZeroLiftDragCoefficient + LiftDependentCD + BrakeCD);
 
+	// Stability clamp: one step must not remove more speed than the body has.
 	if (DeltaTime > KINDA_SMALL_NUMBER)
 	{
-		DragN = FMath::Min(DragN, (double)Body->GetMass() * Aero.AirspeedMS / DeltaTime);
+		DragN = FMath::Min(DragN, Body.MassKg * Aero.AirspeedMS / DeltaTime);
 	}
 
-	Body->AddForce(-Aero.AirVelocityMS.GetSafeNormal() * DragN * 100.0);
+	LastForceWorldN = -Aero.AirVelocityMS.GetSafeNormal() * DragN;
 }

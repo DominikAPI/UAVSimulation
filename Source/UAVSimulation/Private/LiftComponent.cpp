@@ -1,8 +1,5 @@
 #include "LiftComponent.h"
 
-#include "AeroState.h"
-#include "WingGeometry.h"
-
 ULiftComponent::ULiftComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
@@ -77,31 +74,24 @@ void ULiftComponent::GetStallLimits(const FWingGeometry& Wing, float& OutCLMax, 
 	}
 }
 
-FLiftCoefficients ULiftComponent::ApplyForce(UPrimitiveComponent* Body, const FAeroState& Aero, const FWingGeometry& Wing)
+FLiftCoefficients ULiftComponent::ComputeForce(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing)
 {
 	LastCoefficients = FLiftCoefficients();
 	LastLiftN = 0.0f;
+	LastForceWorldN = FVector::ZeroVector;
 
-	if (!IsValid(Body) || !Body->IsSimulatingPhysics() || !Aero.bValid || Aero.AirspeedMS <= KINDA_SMALL_NUMBER)
+	if (!Aero.bValid || Aero.AirspeedMS <= KINDA_SMALL_NUMBER)
 	{
 		return LastCoefficients;
 	}
 
 	LastCoefficients = ComputeCoefficients(static_cast<float>(Aero.AlphaRad), Wing);
 
-	double LiftN = Aero.DynamicPressure * Wing.AreaM2 * LastCoefficients.CL;
-
-	const double MaxLiftN = MaxLoadFactor * Body->GetMass() * 9.80665;
-	LiftN = FMath::Clamp(LiftN, -MaxLiftN, MaxLiftN);
+	const double LiftN = Aero.DynamicPressure * Wing.AreaM2 * LastCoefficients.CL;
 	LastLiftN = static_cast<float>(LiftN);
 
-	// Lift is perpendicular to the airflow and to the wing span axis.
-	const FVector Airflow = Aero.AirVelocityMS.GetSafeNormal();
-	const FVector LiftDir = FVector::CrossProduct(Airflow, Body->GetRightVector()).GetSafeNormal();
-	if (!LiftDir.IsNearlyZero())
-	{
-		Body->AddForce(LiftDir * LiftN * 100.0); // N -> Unreal force units
-	}
+	const FVector LiftDir = FVector::CrossProduct(Aero.AirVelocityMS.GetSafeNormal(), Body.Right()).GetSafeNormal();
+	LastForceWorldN = LiftDir * LiftN;
 
 	return LastCoefficients;
 }

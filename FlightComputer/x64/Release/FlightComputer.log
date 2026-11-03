@@ -1,2 +1,5 @@
 ﻿  FlightComputer.cpp
+  Quaternion.cpp
+  Vector3.cpp
+  Generating Code...
   FlightComputer.vcxproj -> D:\UnrealProjects\UAVSimulation\x64\Release\FlightComputer.lib
