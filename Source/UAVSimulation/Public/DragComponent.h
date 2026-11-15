@@ -37,6 +37,9 @@ public:
 	void ComputeForce(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 		float DeltaTime, float LiftDependentCD = 0.0f, float SpeedBrakeCmd = 0.0f);
 
+	/** Retracts the speed brake for a new episode. Physics thread only. */
+	void ResetState();
+
 	/** Actual (post-actuator) deployment, 0 = retracted, 1 = fully deployed. */
 	float GetSpeedBrakeDeployment() const { return SpeedBrakeDeployment; }
 	FVector GetLastForceWorldN() const { return LastForceWorldN; }

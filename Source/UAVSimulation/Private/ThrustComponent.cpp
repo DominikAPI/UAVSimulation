@@ -37,3 +37,13 @@ void UThrustComponent::ComputeForce(float Throttle, const FCustomRigidBodyState&
 	const FVector LeverArmM = Body.ToWorld(EngineOffsetLocal) / 100.0;
 	LastTorqueWorldNm = FVector::CrossProduct(LeverArmM, LastForceWorldN);
 }
+
+void UThrustComponent::ResetState(float InitialThrottle)
+{
+	// Start already spooled to the initial throttle; otherwise the first seconds
+	// of every episode would be spent spooling up from the previous engine state.
+	CurrentThrottle = FMath::Clamp(InitialThrottle, 0.0f, 1.0f);
+	CurrentThrustN = 0.0f;
+	LastTorqueWorldNm = FVector::ZeroVector;
+	LastForceWorldN = FVector::ZeroVector;
+}

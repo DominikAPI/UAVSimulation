@@ -4,6 +4,7 @@
 
 #include "WingGeometry.h"
 #include "AeroState.h"
+#include "UAVTarget.h"
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
@@ -13,6 +14,7 @@ class UThrustComponent;
 class UDragComponent;
 class ULiftComponent;
 class UAeroMomentsComponent;
+class URaycastSensorComponent;
 
 /** One physics step of flight data, recorded on the physics thread. */
 struct FFlightTelemetry
@@ -43,27 +45,78 @@ struct FFlightTelemetry
 	bool bLimitActive = false;
 };
 
+/** Physics-thread state snapshot consumed by the learning agent. */
+struct FAgentStateSnapshot
+{
+	FCustomRigidBodyState Body;      // world space, from the same step as the aero data
+	double AirspeedMS = 0.0;
+	double AlphaRad = 0.0;
+	double BetaRad = 0.0;
+	double LoadFactor = 1.0;
+	double ThrustFraction = 0.0;     // ThrustN / MaxThrustN
+	bool bStalled = false;
+	bool bLimitActive = false;
+	bool bValid = false;             // false until the first valid physics step
+};
+
+/** Initial condition of an episode. */
+USTRUCT(BlueprintType)
+struct FUAVSpawnState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	FVector LocationCm = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	FRotator Rotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	float AirspeedMS = 60.f;
+
+	// Initial throttle, also the latched command until the first decision.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
+	float Throttle = 0.6f;
+};
+
 UCLASS()
-class UAVSIMULATION_API AUAVActor : public AActor
+class UAVSIMULATION_API AUAVActor : public AActor, public IUAVTarget
 {
 	GENERATED_BODY()
 
 private:
 
+	static constexpr float GRAVITY = 9.80665f;
+
+	/** Reset request handed from the game thread to the physics thread. Guarded by CommandLock. */
+	struct FPendingReset
+	{
+		FCustomRigidBodyState Body;
+		float Throttle = 0.f;
+		uint32 Generation = 0;
+		bool bRequested = false;
+	};
+
 	FlightComputer::FlightComputer FlightComputerUnit;
-	FCriticalSection CommandLock;
+
 	FlightComputer::FlightCommand PendingCommand = { 
-		1.0F, //pitch
+		0.0F, //pitch
 		0.0F, //roll
 		0.0F, //yaw
-		1.0F, //throttle
+		0.0F, //throttle
 		0.0F  //speedbrake
 	};
 
 	float TestTimer = 0.0f;
 
-	FVector LastSpecificForceBody = FVector(0.0, 0.0, 9.80665);
+	int32 AgentId = INDEX_NONE;
+
+	FVector LastSpecificForceBody = FVector(0.0, 0.0, GRAVITY);
 	bool bStructuralFailure = false;
+
+	bool bIsDestroyed = false;
+
+	TWeakObjectPtr<AActor> CurrentTarget;
 
 	FlightComputer::Vector3 ToNED(const FVector& unrealVector) const;
 
@@ -73,19 +126,42 @@ private:
 
 	FQuat ToUnreal(const FlightComputer::Quaternion& NEDRotation) const;
 
-	void ApplyInitialState();
-
 	FlightComputer::FlightComputerInput BuildFlightComputerInput(const FCustomRigidBodyState& Body, const FAeroState& Aero) const;
 
 	void UpdateFlightDynamics(const FlightComputer::ControlOutput& Output, const FCustomRigidBodyState& Body,
 		const FAeroState& Aero, float DeltaTime, FVector& OutForceN, FVector& OutTorqueNm);
 
 	void RecordTelemetry(double SimTime, const FCustomRigidBodyState& Body, const FAeroState& Aero,
-		const FlightComputer::ControlOutput& Output);
+		const FlightComputer::ControlOutput& Output, uint32 StepGeneration);
 
-	FCriticalSection TelemetryLock;
+	// Applies a pending reset to the body and all stateful components. Physics thread only.
+	void ApplyResetOnPhysicsThread(FBodyInstanceAsyncPhysicsTickHandle& Handle, const FPendingReset& Reset);
+
+	UFUNCTION()
+	void OnMeshHit(UPrimitiveComponent* HitComp, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);
+
+	bool bCrashed = false;
+	bool bHitTarget = false;
+
+	// Protects LatestTelemetry and LatestAgentState (written on the physics thread).
+
+	mutable FCriticalSection TelemetryLock;
+	mutable FCriticalSection StateLock;
+	mutable FCriticalSection CommandLock;
+
+	FAgentStateSnapshot LatestAgentState;
 	FFlightTelemetry LatestTelemetry;
 	uint32 TelemetryStepCounter = 0;
+
+	FCustomRigidBodyState MakeBodyState(const FUAVSpawnState& Spawn) const;
+
+	FPendingReset PendingReset;
+
+	// Incremented on every reset; physics steps from an older generation do not publish state.
+	std::atomic<uint32> ResetGeneration{ 0 };
+
+	std::atomic<bool> bIsViewTarget{ false };
 	
 public:
 	// Sets default values for this actor's properties
@@ -103,11 +179,14 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "UAV|Flight")
 	TObjectPtr<UAeroMomentsComponent> Moments;
 
-	UPROPERTY(EditAnywhere, Category = "Wing")
+	UPROPERTY(EditAnywhere, Category = "UAV|Wing")
 	FWingGeometry Wing;
 
-	UPROPERTY(VisibleAnywhere, Category = "Flight")
+	UPROPERTY(VisibleAnywhere, Category = "UAV|Flight")
 	TObjectPtr<ULiftComponent> Lift;
+
+	UPROPERTY(VisibleAnywhere, Category = "UAV|Sensors")
+	TObjectPtr<URaycastSensorComponent> RaycastSensors;
 
 	UPROPERTY(EditAnywhere, Category = "Environment")
 	FVector WindVelocityMS = FVector::ZeroVector;
@@ -128,9 +207,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Debug")
 	bool bLogTelemetry = true;
 
+	UPROPERTY(EditAnywhere, Category = "Debug")
+	bool bLogOnlyWhenViewTarget = true;
+
 	/** Log every Nth physics step (1 = every step). */
 	UPROPERTY(EditAnywhere, Category = "Debug", meta = (ClampMin = "1"))
-	int32 LogEveryNSteps = 1;
+	int32 LogEveryNSteps = 30;
 
 protected:
 	// Called when the game starts or when spawned
@@ -142,8 +224,47 @@ public:
 
 	virtual void AsyncPhysicsTickActor(float DeltaTime, float SimTime) override;
 
+	// Thread-safe copies for the game thread.
+	FAgentStateSnapshot GetAgentState() const;
+	FlightComputer::FlightCommand GetLatchedCommand() const;
+
 	/** Called by the AI (game thread). */
 	void SetFlightCommand(const FlightComputer::FlightCommand& NewCommand);
 
+	// Restores the UAV to the given state. Game thread only.
+	void ResetToState(const FUAVSpawnState& Spawn);
+
+	// Spawn state from the editor placement and InitialAirspeedMS (demo / inference).
+	FUAVSpawnState MakeSpawnStateFromPlacement() const;
+
+	// Kept for the demo: resets to the editor placement.
+	void ApplyInitialState() { ResetToState(MakeSpawnStateFromPlacement()); }
+
+	void SetCurrentTarget(AActor* NewTarget) { CurrentTarget = NewTarget; }
+
+	void UpdateSensors();
+
 	bool HasStructuralFailure() const { return bStructuralFailure; }
+
+	int32 GetAgentId() const { return AgentId; }
+
+	void SetAgentId(int32 NewId) { AgentId = NewId; }
+
+	const TArray<float>& GetRaycastSensorReadings() const;
+
+	int32 GetRayCount() const;
+
+	float GetAGLMeters() const;
+
+	float GetNormalizedAGL() const;
+
+	virtual FVector GetTargetWorldLocation() const override { return GetAgentState().Body.PositionCm; }
+	virtual FVector GetTargetWorldVelocity() const override { return GetAgentState().Body.VelocityCmS; }
+	virtual bool IsTargetActive() const override { return !bIsDestroyed; }
+	virtual float GetCaptureRadius() const override { return Wing.SpanM * 100; }
+	IUAVTarget* GetCurrentTarget() const { return Cast<IUAVTarget>(CurrentTarget.Get()); }
+
+	bool HasCrashed() const { return bCrashed; }
+	bool HasHitTarget() const { return bHitTarget; }
+	void ClearContactFlags() { bCrashed = false; bHitTarget = false; }
 };

@@ -36,6 +36,9 @@ public:
 	/** Computes thrust force and torque. Does not apply them. */
 	void ComputeForce(float Throttle, const FCustomRigidBodyState& Body, const FAeroState& Aero, float DeltaTime);
 
+	/** Restores the engine for a new episode. Physics thread only. */
+	void ResetState(float InitialThrottle);
+
 	float GetCurrentThrottle() const { return CurrentThrottle; }
 	float GetCurrentThrustN() const { return CurrentThrustN; }
 	FVector GetLastTorqueWorldNm() const { return LastTorqueWorldNm; }

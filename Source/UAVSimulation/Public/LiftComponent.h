@@ -55,6 +55,9 @@ public:
 
 	FLiftCoefficients ComputeCoefficients(float AlphaRad, const FWingGeometry& Wing) const;
 
+	/** Clears the last outputs; lift itself is stateless. Physics thread only. */
+	void ResetState();
+
 	/** Scans the CL curve for the maximum; for the flight computer's stall protection. */
 	void GetStallLimits(const FWingGeometry& Wing, float& OutCLMax, float& OutAlphaAtCLMaxRad) const;
 

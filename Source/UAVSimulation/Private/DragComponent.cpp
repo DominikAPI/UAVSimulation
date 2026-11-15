@@ -42,3 +42,9 @@ void UDragComponent::ComputeForce(const FCustomRigidBodyState& Body, const FAero
 
 	LastForceWorldN = -Aero.AirVelocityMS.GetSafeNormal() * DragN;
 }
+
+void UDragComponent::ResetState()
+{
+	SpeedBrakeDeployment = 0.0f;
+	LastForceWorldN = FVector::ZeroVector;
+}

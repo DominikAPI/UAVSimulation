@@ -77,3 +77,16 @@ void UAeroMomentsComponent::ComputeMoments(const FCustomRigidBodyState& Body, co
 	LastTorqueWorldNm = Body.ToWorld(TorqueBodyNm);
 	LastSideForceWorldN = Body.Right() * SideForceN;
 }
+
+void UAeroMomentsComponent::ResetState()
+{
+	// Servo lag carries state between steps: start from neutral surfaces.
+	ElevatorDeflection = 0.0f;
+	AileronDeflection = 0.0f;
+	RudderDeflection = 0.0f;
+
+	LastTorqueWorldNm = FVector::ZeroVector;
+	LastSideForceWorldN = FVector::ZeroVector;
+	LastCm = 0.0;
+	LastPitchMomentNm = 0.0;
+}

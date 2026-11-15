@@ -16,7 +16,11 @@ public class UAVSimulation : ModuleRules
             "InputCore", 
             "EnhancedInput",
             "Chaos",
-            "PhysicsCore"
+            "PhysicsCore",
+            "LearningAgents",
+            "LearningAgentsTraining",
+            "LearningTraining",
+            "Landscape"
         });
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });

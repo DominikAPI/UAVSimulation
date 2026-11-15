@@ -19,9 +19,9 @@ namespace FlightComputer
 
         FlightComputerConfig MakeDefaultConfig();
 
-    private:
-
         void ResetState();
+
+    private:
         static FlightComputerStatus MakeInitialStatus();
         static bool IsConfigValid(const FlightComputerConfig& candidate);
         static bool IsInputValid(const FlightComputerInput& input, const FlightCommand& command);

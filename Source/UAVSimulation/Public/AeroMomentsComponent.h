@@ -105,6 +105,9 @@ public:
 	void ComputeMoments(const FCustomRigidBodyState& Body, const FAeroState& Aero, const FWingGeometry& Wing,
 		float AileronCmd, float ElevatorCmd, float RudderCmd, float SignedStallDepth, float DeltaTime);
 
+	/** Centres the control surfaces for a new episode. Physics thread only. */
+	void ResetState();
+
 	/** Actual (post-servo) deflections, normalized [-1, 1]. */
 	float GetElevatorDeflection() const { return ElevatorDeflection; }
 	float GetAileronDeflection() const { return AileronDeflection; }

@@ -57,6 +57,13 @@ FLiftCoefficients ULiftComponent::ComputeCoefficients(float AlphaRad, const FWin
 	return Out;
 }
 
+void ULiftComponent::ResetState()
+{
+	LastCoefficients = FLiftCoefficients();
+	LastLiftN = 0.0f;
+	LastForceWorldN = FVector::ZeroVector;
+}
+
 void ULiftComponent::GetStallLimits(const FWingGeometry& Wing, float& OutCLMax, float& OutAlphaAtCLMaxRad) const
 {
 	OutCLMax = -FLT_MAX;

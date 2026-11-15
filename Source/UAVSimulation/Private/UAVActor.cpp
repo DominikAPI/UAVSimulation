@@ -7,6 +7,7 @@
 #include "DragComponent.h"
 #include "LiftComponent.h"
 #include "AeroMomentsComponent.h"
+#include "RaycastSensorComponent.h"
 
 #include "AeroState.h"
 
@@ -30,8 +31,14 @@ AUAVActor::AUAVActor()
 	Drag = CreateDefaultSubobject<UDragComponent>(TEXT("Drag"));
 	Lift = CreateDefaultSubobject<ULiftComponent>(TEXT("Lift"));
 	Moments = CreateDefaultSubobject<UAeroMomentsComponent>(TEXT("Moments"));
+	RaycastSensors = CreateDefaultSubobject<URaycastSensorComponent>(TEXT("RaycastSensors"));
+
+	RaycastSensors->SetupAttachment(Mesh);
+	RaycastSensors->SetRelativeLocation(FVector(180.0, 0.0, 0.0));
 
 	Mesh->SetSimulatePhysics(true);
+	Mesh->SetNotifyRigidBodyCollision(true);
+	Mesh->OnComponentHit.AddDynamic(this, &AUAVActor::OnMeshHit);
 }
 
 // Called when the game starts or when spawned
@@ -49,8 +56,6 @@ void AUAVActor::BeginPlay()
 	Config.massKg = static_cast<Float32>(Mesh->GetMass());
 	Config.wingAreaM2 = Wing.AreaM2;
 	FlightComputerUnit.Initialize(Config);
-
-	ApplyInitialState();
 }
 
 FlightComputer::FlightComputerInput AUAVActor::BuildFlightComputerInput(const FCustomRigidBodyState& Body, const FAeroState& Aero) const
@@ -129,18 +134,9 @@ void AUAVActor::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 
-	TestTimer += DeltaTime;
-
-	if (TestTimer > 11.0f) 
-	{
-		PendingCommand = {
-		   0.0F, //pitch
-		   0.0F, //roll
-		   0.0F, //yaw
-		   1.0F, //throttle
-		   0.0F  //speedbrake
-		};
-	}
+	const UWorld* World = GetWorld();
+	const APlayerController* PC = (World != nullptr) ? World->GetFirstPlayerController() : nullptr;
+	bIsViewTarget.store((PC != nullptr) && (PC->GetViewTarget() == this), std::memory_order_relaxed);
 
 	FFlightTelemetry T;
 	{
@@ -148,7 +144,7 @@ void AUAVActor::Tick(float DeltaTime)
 		T = LatestTelemetry;
 	}
 
-	if (GEngine != nullptr)
+	if (GEngine != nullptr && bLogTelemetry)
 	{
 		GEngine->AddOnScreenDebugMessage(1, 0.0f, T.bStalled ? FColor::Red : FColor::Green,
 			FString::Printf(TEXT("V %.1f m/s | Alt %.0f m | Alpha %.1f deg | n %.2f g (cmd %.2f)%s%s"),
@@ -156,12 +152,6 @@ void AUAVActor::Tick(float DeltaTime)
 				T.bLimitActive ? TEXT(" | LIMIT") : TEXT(""),
 				T.bStalled ? TEXT(" | STALL") : TEXT("")));
 	}
-}
-
-void AUAVActor::ApplyInitialState()
-{
-	Mesh->SetPhysicsLinearVelocity(GetActorForwardVector() * InitialAirspeedMS * 100.0); // m/s -> cm/s
-	Mesh->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
 }
 
 void AUAVActor::AsyncPhysicsTickActor(float DeltaTime, float SimTime)
@@ -174,7 +164,24 @@ void AUAVActor::AsyncPhysicsTickActor(float DeltaTime, float SimTime)
 		return;
 	}
 
-	// Physics-thread state (not the game-thread copy).
+	FlightComputer::FlightCommand Command;
+	FPendingReset Reset;
+	{
+		FScopeLock Lock(&CommandLock);
+		Command = PendingCommand;
+		Reset = PendingReset; // Generation is copied even when no reset is pending
+		PendingReset.bRequested = false;
+	}
+
+	// The reset generation this step belongs to; checked again before publishing.
+	const uint32 StepGeneration = Reset.Generation;
+
+	if (Reset.bRequested)
+	{
+		ApplyResetOnPhysicsThread(Handle, Reset);
+	}
+
+	// Physics-thread state (includes the reset if one was just applied).
 	FCustomRigidBodyState Body;
 	Body.PositionCm = Handle->X();
 	Body.Rotation = FQuat(Handle->R());
@@ -188,12 +195,6 @@ void AUAVActor::AsyncPhysicsTickActor(float DeltaTime, float SimTime)
 		return;
 	}
 
-	FlightComputer::FlightCommand Command;
-	{
-		FScopeLock Lock(&CommandLock);
-		Command = PendingCommand;
-	}
-
 	const FlightComputer::FlightComputerInput Input = BuildFlightComputerInput(Body, Aero);
 	const FlightComputer::ControlOutput Output =
 		FlightComputerUnit.Update(Input, Command, static_cast<Float32>(DeltaTime));
@@ -202,12 +203,31 @@ void AUAVActor::AsyncPhysicsTickActor(float DeltaTime, float SimTime)
 	FVector TorqueNm = FVector::ZeroVector;
 	UpdateFlightDynamics(Output, Body, Aero, DeltaTime, ForceN, TorqueNm);
 
-	// Apply on the physics thread for exactly this step.
 	Handle->AddForce(ForceN * 100.0);      // N -> kg*cm/s^2
 	Handle->AddTorque(TorqueNm * 1.0e4);   // N*m -> kg*cm^2/s^2
 
-	RecordTelemetry(SimTime, Body, Aero, Output);
+	RecordTelemetry(SimTime, Body, Aero, Output, StepGeneration);
 }
+
+void AUAVActor::SetFlightCommand(const FlightComputer::FlightCommand& NewCommand)
+{
+	// Read by AsyncPhysicsTickActor on the physics thread every step until the next decision.
+	FScopeLock Lock(&CommandLock);
+	PendingCommand = NewCommand;
+}
+
+void AUAVActor::UpdateSensors()
+{
+	RaycastSensors->UpdateSensor();
+}
+
+const TArray<float>& AUAVActor::GetRaycastSensorReadings() const { return RaycastSensors->GetReadings(); }
+
+int32 AUAVActor::GetRayCount() const { return RaycastSensors->GetRayCount(); }
+
+float AUAVActor::GetAGLMeters() const { return RaycastSensors->GetAGLMeters(); }
+
+float AUAVActor::GetNormalizedAGL() const { return RaycastSensors->GetNormalizedAGL(); }
 
 
 void AUAVActor::UpdateFlightDynamics(const FlightComputer::ControlOutput& Output, const FCustomRigidBodyState& Body,
@@ -227,15 +247,32 @@ void AUAVActor::UpdateFlightDynamics(const FlightComputer::ControlOutput& Output
 	LastSpecificForceBody = Body.ToBody(OutForceN / Body.MassKg);
 
 	// Structural monitor: beyond ultimate load the airframe fails (end the RL episode).
-	const double LoadFactor = LastSpecificForceBody.Z / 9.80665;
+	const double LoadFactor = LastSpecificForceBody.Z / GRAVITY;
 	if ((LoadFactor > UltimatePositiveLoadFactor) || (LoadFactor < -UltimateNegativeLoadFactor))
 	{
 		bStructuralFailure = true;
 	}
 }
 
+void AUAVActor::ApplyResetOnPhysicsThread(FBodyInstanceAsyncPhysicsTickHandle& Handle, const FPendingReset& Reset)
+{
+	Handle->SetX(Reset.Body.PositionCm);
+	Handle->SetR(Reset.Body.Rotation);
+	Handle->SetV(Reset.Body.VelocityCmS);
+	Handle->SetW(Reset.Body.AngularVelocityRad);
+
+	FlightComputerUnit.ResetState();
+	Thrust->ResetState(Reset.Throttle);
+	Moments->ResetState();
+	Drag->ResetState();
+	Lift->ResetState();
+
+	// Level 1 g flight: the flight computer must not see the crash impact as a load spike.
+	LastSpecificForceBody = FVector(0.0, 0.0, GRAVITY);
+}
+
 void AUAVActor::RecordTelemetry(double SimTime, const FCustomRigidBodyState& Body, const FAeroState& Aero,
-	const FlightComputer::ControlOutput& Output)
+	const FlightComputer::ControlOutput& Output, uint32 StepGeneration)
 {
 	FFlightTelemetry T;
 
@@ -256,7 +293,7 @@ void AUAVActor::RecordTelemetry(double SimTime, const FCustomRigidBodyState& Bod
 	T.PitchRateDegS = FMath::RadiansToDegrees(Aero.PitchRateRad);
 	T.CL = Lift->GetLastLiftCoefficient();
 	T.Cm = Moments->GetLastCm();
-	T.LoadFactor = LastSpecificForceBody.Z / 9.80665;
+	T.LoadFactor = LastSpecificForceBody.Z / GRAVITY;
 
 	const FlightComputer::FlightComputerStatus& Status = FlightComputerUnit.GetStatus();
 	T.CommandedLoadFactor = Status.commandedLoadFactor;
@@ -275,21 +312,135 @@ void AUAVActor::RecordTelemetry(double SimTime, const FCustomRigidBodyState& Bod
 	T.RudderDeflection = Moments->GetRudderDeflection();
 	T.YawRateDegS = FMath::RadiansToDegrees(Aero.YawRateRad);
 
-	// UE_LOG is thread-safe, so the physics thread can log directly.
-	if (bLogTelemetry && ((TelemetryStepCounter % static_cast<uint32>(FMath::Max(LogEveryNSteps, 1))) == 0))
+	const bool bFocused = !bLogOnlyWhenViewTarget || bIsViewTarget.load(std::memory_order_relaxed);
+	const bool bLogThisStep = (TelemetryStepCounter % static_cast<uint32>(FMath::Max(LogEveryNSteps, 1))) == 0;
+
+	if (bLogTelemetry && bFocused && bLogThisStep)
 	{
 		UE_LOG(LogUAVFlight, Log,
-			TEXT("t %.3f | V %.1f | Alt %.1f | a %.1f b %.1f | pitch %.1f roll %.1f gamma %.1f | q %.1f deg/s | CL %.2f Cm %.3f | n %.2f cmd %.2f%s | elev %.2f->%.2f | T %.0f D %.0f%s | Roll rate DegS : %.2f  Commanded roll rate DegS : %.2f  Aileron deflection: %.2f | Rudder deflection: %.2f  Yaw Rate DegS: %.2f"),
-			T.SimTimeS, T.AirspeedMS, T.AltitudeM, T.AlphaDeg, T.BetaDeg,
+			TEXT("[Agent %d] t %.3f | V %.1f | Alt %.1f | a %.1f b %.1f | pitch %.1f roll %.1f gamma %.1f | q %.1f deg/s | CL %.2f Cm %.3f | n %.2f cmd %.2f%s | elev %.2f->%.2f | thr %.2f->%.2f | T %.0f D %.0f%s | Roll rate DegS : %.2f  Commanded roll rate DegS : %.2f  Aileron deflection: %.2f | Rudder deflection: %.2f  Yaw Rate DegS: %.2f"),
+			AgentId, T.SimTimeS, T.AirspeedMS, T.AltitudeM, T.AlphaDeg, T.BetaDeg,
 			T.PitchDeg, T.RollDeg, T.FlightPathDeg, T.PitchRateDegS,
 			T.CL, T.Cm, T.LoadFactor, T.CommandedLoadFactor, T.bLimitActive ? TEXT(" LIM") : TEXT(""),
-			T.ElevatorCmd, T.ElevatorDeflection, T.ThrustN, T.DragN,
+			T.ElevatorCmd, T.ElevatorDeflection,
+			Output.throttle, Thrust->GetCurrentThrottle(),
+			T.ThrustN, T.DragN,
 			T.bStalled ? TEXT(" | STALL") : TEXT(""),
 			T.RollRateDegS, T.CommandedRollRateDegS, T.AileronDeflection,
 			T.RudderDeflection, T.YawRateDegS);
 	}
+
+	FAgentStateSnapshot State;
+	State.Body = Body;
+	State.AirspeedMS = T.AirspeedMS;
+	State.AlphaRad = FMath::DegreesToRadians(T.AlphaDeg);
+	State.BetaRad = FMath::DegreesToRadians(T.BetaDeg);
+	State.LoadFactor = T.LoadFactor;
+	State.ThrustFraction = Thrust->GetCurrentThrottle();
+	State.bStalled = T.bStalled;
+	State.bLimitActive = T.bLimitActive;
+	State.bValid = true;
+
+	FScopeLock Lock(&StateLock);
+	if (StepGeneration != ResetGeneration.load())
+	{
+		return;
+	}
+
 	++TelemetryStepCounter;
 
-	FScopeLock Lock(&TelemetryLock);
 	LatestTelemetry = T;
+	LatestAgentState = State;
+}
+
+FAgentStateSnapshot AUAVActor::GetAgentState() const
+{
+	FScopeLock Lock(&StateLock);
+	return LatestAgentState;
+}
+
+FlightComputer::FlightCommand AUAVActor::GetLatchedCommand() const
+{
+	FScopeLock Lock(&CommandLock);
+	return PendingCommand;
+}
+
+void AUAVActor::OnMeshHit(UPrimitiveComponent* HitComp, AActor* OtherActor,
+	UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit)
+{
+	// Ramming the assigned target counts as a hit, anything else as a crash.
+	if ((OtherActor != nullptr) && (OtherActor == CurrentTarget.Get()))
+	{
+		bHitTarget = true;
+	}
+	else
+	{
+		bCrashed = true;
+	}
+}
+
+FCustomRigidBodyState AUAVActor::MakeBodyState(const FUAVSpawnState& Spawn) const
+{
+	const FQuat Rotation = Spawn.Rotation.Quaternion();
+
+	FCustomRigidBodyState Body;
+	Body.PositionCm = Spawn.LocationCm;
+	Body.Rotation = Rotation;
+	// Airspeed is relative to the air mass, so the inertial velocity includes the wind.
+	Body.VelocityCmS = (Rotation.GetForwardVector() * Spawn.AirspeedMS + WindVelocityMS) * 100.0;
+	Body.AngularVelocityRad = FVector::ZeroVector;
+	Body.MassKg = Mesh->GetMass();
+	return Body;
+}
+
+FUAVSpawnState AUAVActor::MakeSpawnStateFromPlacement() const
+{
+	FUAVSpawnState Spawn;
+	Spawn.LocationCm = GetActorLocation();
+	Spawn.Rotation = GetActorRotation();
+	Spawn.AirspeedMS = InitialAirspeedMS;
+	return Spawn;
+}
+
+void AUAVActor::ResetToState(const FUAVSpawnState& Spawn)
+{
+	const FCustomRigidBodyState Body = MakeBodyState(Spawn);
+	const uint32 Generation = ++ResetGeneration;
+
+	// 1. Hand the reset to the physics thread, together with a neutral command.
+	{
+		FScopeLock Lock(&CommandLock);
+
+		PendingCommand = FlightComputer::FlightCommand();
+		PendingCommand.pitchCommand = 0.0F;  // 1 g
+		PendingCommand.rollCommand = 0.0F;
+		PendingCommand.yawCommand = 0.0F;
+		PendingCommand.throttle = static_cast<Float32>(Spawn.Throttle);
+		PendingCommand.speedbrake = 0.0F;
+
+		PendingReset.Body = Body;
+		PendingReset.Throttle = Spawn.Throttle;
+		PendingReset.Generation = Generation;
+		PendingReset.bRequested = true;
+	}
+
+	// 2. Move the game-thread copy right away, so sensors trace from the new pose.
+	SetActorLocationAndRotation(Spawn.LocationCm, Spawn.Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+
+	// 3. Seed the snapshot: the trainer gathers observations right after a reset.
+	{
+		FAgentStateSnapshot Seed;
+		Seed.Body = Body;
+		Seed.AirspeedMS = Spawn.AirspeedMS;
+		Seed.LoadFactor = 1.0;
+		Seed.ThrustFraction = Spawn.Throttle; // approximation until the engine reports
+		Seed.bValid = true;
+
+		FScopeLock Lock(&StateLock);
+		LatestAgentState = Seed;
+		LatestTelemetry = FFlightTelemetry();
+	}
+
+	ClearContactFlags();
+	UpdateSensors();
 }
