@@ -1,6 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
-
+//UAVActor.cpp
 #include "UAVActor.h"
 
 #include "ThrustComponent.h"
@@ -266,6 +264,8 @@ void AUAVActor::ApplyResetOnPhysicsThread(FBodyInstanceAsyncPhysicsTickHandle& H
 	Moments->ResetState();
 	Drag->ResetState();
 	Lift->ResetState();
+
+	bStructuralFailure.store(false);
 
 	// Level 1 g flight: the flight computer must not see the crash impact as a load spike.
 	LastSpecificForceBody = FVector(0.0, 0.0, GRAVITY);

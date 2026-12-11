@@ -33,4 +33,6 @@ public:
 
 	// Distance at which the target counts as reached / hit, in cm.
 	virtual float GetCaptureRadius() const = 0;
+
+	virtual float GetTargetAGLCm() const = 0;
 };

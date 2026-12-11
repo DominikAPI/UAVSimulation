@@ -82,6 +82,20 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Learning|Networks")
 	TObjectPtr<ULearningAgentsNeuralNetwork> CriticNetwork;
 
+	// Optional: load all four networks from training snapshots (same iteration).
+	// Leave empty to use the network assets as they are.
+	UPROPERTY(EditAnywhere, Category = "Learning|Snapshots", meta = (FilePathFilter = "bin"))
+	FFilePath PolicySnapshot;
+
+	UPROPERTY(EditAnywhere, Category = "Learning|Snapshots", meta = (FilePathFilter = "bin"))
+	FFilePath CriticSnapshot;
+
+	UPROPERTY(EditAnywhere, Category = "Learning|Snapshots", meta = (FilePathFilter = "bin"))
+	FFilePath EncoderSnapshot;
+
+	UPROPERTY(EditAnywhere, Category = "Learning|Snapshots", meta = (FilePathFilter = "bin"))
+	FFilePath DecoderSnapshot;
+
 	// Training only. True = start from scratch, false = continue from the assets
 	// (e.g. the next curriculum stage starting from the previous stage's policy).
 	UPROPERTY(EditAnywhere, Category = "Learning|Networks")
@@ -117,6 +131,7 @@ private:
 	bool SetupTraining(ULearningAgentsManager* ManagerPtr, ULearningAgentsInteractor* InteractorPtr);
 	void CollectAgents();
 	void ResetAllAgentsForInference();
+	void UpdateInferenceTargets();
 	void DrawTargetDebug();
 
 	UPROPERTY()

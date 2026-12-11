@@ -6,19 +6,6 @@
 
 namespace
 {
-	// First-order smoothing per decision step: cmd += Alpha * (target - cmd).
-	// At 10 Hz, 0.5 ~ 0.14 s and 0.3 ~ 0.28 s time constant.
-	constexpr float PitchAlpha = 0.5f;
-	constexpr float RollAlpha = 0.5f;
-	constexpr float YawAlpha = 0.5f;
-	constexpr float ThrottleAlpha = 0.3f;   // the engine spools slowly anyway
-	constexpr float SpeedbrakeAlpha = 0.3f;
-
-	float Smooth(const float Previous, const float Target, const float Alpha)
-	{
-		return Previous + Alpha * (Target - Previous);
-	}
-
 	// Zero-effort miss: closest approach if both keep their current velocity.
 	float ComputeMissDistanceCm(const FVector& RelativePosition, const FVector& RelativeVelocity)
 	{
@@ -66,12 +53,15 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 	bool bHit = UAV->HasHitTarget(); // physical contact with the assigned target
 
 	float ClosingSpeedMS = 0.f;
+	float ProximityScale = 1.f;
+	bool bMissedPass = false;
+	FVector RelativePosition = FVector::ZeroVector;
 
 	// --- Progress and swept capture test ---
 	const IUAVTarget* Target = UAV->GetCurrentTarget();
 	if ((Target != nullptr) && Target->IsTargetActive())
 	{
-		const FVector RelativePosition = Target->GetTargetWorldLocation() - Position;
+		RelativePosition = Target->GetTargetWorldLocation() - Position;
 		const FVector RelativeVelocity = Target->GetTargetWorldVelocity() - State.Body.VelocityCmS;
 
 		// Closing speed along the line of sight (previous LOS is more reliable right at the hit).
@@ -83,6 +73,8 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 		const float DistanceCm = RelativePosition.Size();
 		const float MissCm = ComputeMissDistanceCm(RelativePosition, RelativeVelocity);
 		const float CaptureRadiusCm = Target->GetCaptureRadius();
+
+		ProximityScale = FMath::Clamp(DistanceCm / (TerminalPhaseRangeM * 100.f), 0.f, 1.f);
 
 		if (Episode.bHasPreviousTarget)
 		{
@@ -97,6 +89,30 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 			const float ClosestCm = FMath::PointDistToSegment(
 				FVector::ZeroVector, Episode.PreviousRelativePosition, RelativePosition);
 			bHit |= (ClosestCm <= CaptureRadiusCm);
+
+			// Diagnostics: log the closest approach of every missed pass within 300 m.
+			const bool bPassingAway = (DistanceCm > Episode.PreviousDistanceCm);
+			bMissedPass = !bHit && bPassingAway && (Episode.PreviousDistanceCm < PassDetectionRangeM * 100.f);
+
+			if (bHit || bMissedPass)
+			{
+				Episode.bPassLogged = true;
+
+				const FVector ClosestRel = FMath::ClosestPointOnSegment(
+					FVector::ZeroVector, Episode.PreviousRelativePosition, RelativePosition);
+				const FVector OffsetM = -ClosestRel / 100.f; // UAV relative to target
+
+				const FVector TargetLoc = Target->GetTargetWorldLocation();
+				const float TargetAGLM = (Scenario != nullptr)
+					? (TargetLoc.Z - Scenario->TraceGroundHeightCm(FVector2D(TargetLoc))) / 100.f
+					: 0.f;
+
+				RecordPass(TargetAGLM, OffsetM, bHit, Episode.SafetyBreadown);
+			}
+			else if (!bPassingAway && (DistanceCm > 50000.f))
+			{
+				Episode.bPassLogged = false; // a new approach has started
+			}
 		}
 		else
 		{
@@ -110,9 +126,10 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 	}
 
 	// --- Shaping terms ---
-	Reward += ComputeSafetyReward(*UAV, State);
-	Reward += ComputeSmoothnessReward(UAV->GetLatchedCommand(), Episode);
+	Reward += ComputeSafetyReward(*UAV, State, ProximityScale, RelativePosition, ClosingSpeedMS, Episode.SafetyBreadown);
+	Reward += ComputeSmoothnessReward(UAV->GetLatchedCommand(), Episode, ProximityScale);
 	Reward -= TimePenalty;
+	Reward += ComputeMotionReward(State, Episode, ProximityScale);
 
 	const bool bBelowTerrain = (Scenario != nullptr) && (Position.Z < Scenario->TraceGroundHeightCm(FVector2D(Position)) - 100.0);
 
@@ -120,18 +137,26 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 	if (bHit)
 	{
 		Episode.Outcome = EAgentOutcome::Hit;
-		const float SpeedRatio = FMath::Clamp(ClosingSpeedMS / ReferenceClosingSpeedMS, 0.f, 1.5f);
+		// Kinetic bonus saturates at the reference closing speed: trading altitude for speed
+		// beyond it no longer pays off, so the agent stays on the aiming line instead of diving under it.
+		const float SpeedRatio = FMath::Clamp(ClosingSpeedMS / ReferenceClosingSpeedMS, 0.f, 1.f);
 		Reward += HitReward + HitSpeedBonus * SpeedRatio;
 	}
-	else if (UAV->HasCrashed() || bBelowTerrain)
+	else if (UAV->HasCrashed() || UAV->HasStructuralFailure() || bBelowTerrain)
 	{
 		Episode.Outcome = EAgentOutcome::Crashed;
 		Reward -= CrashPenalty;
 	}
-	else if (Scenario->GetArenaBounds().IsValid && !Scenario->GetArenaBounds().IsInsideOrOn(Position))
+	else if ((Scenario != nullptr) && Scenario->GetArenaBounds().IsValid && !Scenario->GetArenaBounds().IsInsideOrOn(Position))
 	{
 		Episode.Outcome = EAgentOutcome::OutOfBounds;
 		Reward -= CrashPenalty;
+	}
+	else if (bSinglePass && bMissedPass)
+	{
+		// Mission failed: ending here removes any incentive to break away and retry.
+		Episode.Outcome = EAgentOutcome::Missed;
+		Reward -= MissPenalty;
 	}
 	else if (Episode.StepCount >= MaxEpisodeSteps)
 	{
@@ -142,7 +167,9 @@ UUAVTrainingEnvironment::FAgentEpisodeState& UUAVTrainingEnvironment::EvaluateSt
 	return Episode;
 }
 
-float UUAVTrainingEnvironment::ComputeSafetyReward(const AUAVActor& UAV, const FAgentStateSnapshot& State) const
+float UUAVTrainingEnvironment::ComputeSafetyReward(
+	const AUAVActor& UAV, const FAgentStateSnapshot& State, const float ProximityScale,
+	const FVector& ToTargetCm, const float ClosingSpeedMS, FSafetyBreakdown& SafetyBreakdown) const
 {
 	float Penalty = 0.f;
 
@@ -161,24 +188,26 @@ float UUAVTrainingEnvironment::ComputeSafetyReward(const AUAVActor& UAV, const F
 	}
 	Penalty += ObstacleWeight * FMath::Square(MaxProximity);
 
-	// Energy state: the flight computer guards alpha, but not airspeed.
 	const float Airspeed = static_cast<float>(State.AirspeedMS);
 	if (Airspeed < MinAirspeedMS)
 	{
-		Penalty += AirspeedWeight * FMath::Square((MinAirspeedMS - Airspeed) / MinAirspeedMS);
+		float Energy = AirspeedWeight * FMath::Square((MinAirspeedMS - Airspeed) / MinAirspeedMS);
+		Penalty += Energy;
+		SafetyBreakdown.Energy -= Energy;
 	}
 
 	if (State.bStalled)
 	{
 		Penalty += StallPenalty;
+		SafetyBreakdown.Energy -= StallPenalty;
 	}
 
-	// The load factor limiter is deliberately not penalized: max-performance turns are desired.
+	SafetyBreakdown.Sum -= Penalty;
 	return -Penalty;
 }
 
 float UUAVTrainingEnvironment::ComputeSmoothnessReward(
-	const FlightComputer::FlightCommand& Command, FAgentEpisodeState& Episode) const
+	const FlightComputer::FlightCommand& Command, FAgentEpisodeState& Episode, const float ProximityScale) const
 {
 	float Penalty = 0.f;
 
@@ -186,22 +215,46 @@ float UUAVTrainingEnvironment::ComputeSmoothnessReward(
 	{
 		const FlightComputer::FlightCommand& Prev = Episode.PreviousCommand;
 
-		// Roll has no rate limit in the flight computer, pitch has a 6 g/s prefilter.
-		const float Change =
-			1.0f * FMath::Square(Command.rollCommand - Prev.rollCommand) +
-			0.5f * FMath::Square(Command.pitchCommand - Prev.pitchCommand) +
-			0.3f * FMath::Square(Command.yawCommand - Prev.yawCommand) +
+		// Attitude axes: sign-flipping commands cost, faded near the target so terminal aiming stays free.
+		const float AttitudeChange =
+			PitchCommandChangeWeight * FMath::Square(Command.pitchCommand - Prev.pitchCommand) +
+			RollCommandChangeWeight * FMath::Square(Command.rollCommand - Prev.rollCommand) +
+			YawCommandChangeWeight * FMath::Square(Command.yawCommand - Prev.yawCommand);
+		Penalty += ProximityScale * AttitudeChange;
+
+		// Engine and speed brake: slow actuators anyway, a light constant penalty is enough.
+		const float LeverChange =
 			0.3f * FMath::Square(Command.throttle - Prev.throttle) +
 			0.1f * FMath::Square(Command.speedbrake - Prev.speedbrake);
-
-		Penalty += SmoothnessWeight * Change;
+		Penalty += SmoothnessWeight * LeverChange;
 	}
 
 	// The flight computer coordinates turns at neutral pedal; pedal is for fine aiming only.
-	Penalty += PedalWeight * FMath::Square(Command.yawCommand);
+	Penalty += ProximityScale * PedalWeight * FMath::Square(Command.yawCommand);
 
 	Episode.PreviousCommand = Command;
 	Episode.bHasPreviousCommand = true;
+
+	return -Penalty;
+}
+
+float UUAVTrainingEnvironment::ComputeMotionReward(
+	const FAgentStateSnapshot& State, FAgentEpisodeState& Episode, const float ProximityScale) const
+{
+	float Penalty = 0.f;
+
+	// Load factor change per decision step: a single pull-up costs little, constant nodding a lot.
+	const float LoadFactor = static_cast<float>(State.LoadFactor);
+	if (Episode.bHasPreviousLoadFactor)
+	{
+		Penalty += ProximityScale * LoadFactorJerkWeight * FMath::Square(LoadFactor - Episode.PreviousLoadFactor);
+	}
+	Episode.PreviousLoadFactor = LoadFactor;
+	Episode.bHasPreviousLoadFactor = true;
+
+	// Body roll rate: discourages bang-bang rolling; faded so terminal aiming stays free.
+	const FVector BodyRates = State.Body.Rotation.UnrotateVector(State.Body.AngularVelocityRad);
+	Penalty += ProximityScale * RollRateWeight * FMath::Square(static_cast<float>(BodyRates.X));
 
 	return -Penalty;
 }
@@ -220,6 +273,7 @@ void UUAVTrainingEnvironment::GatherAgentCompletion_Implementation(
 	case EAgentOutcome::Hit:
 	case EAgentOutcome::Crashed:
 	case EAgentOutcome::OutOfBounds:
+	case EAgentOutcome::Missed:
 	case EAgentOutcome::Invalid:
 		OutCompletion = ELearningAgentsCompletion::Termination;
 		break;
@@ -244,4 +298,38 @@ void UUAVTrainingEnvironment::ResetAgentEpisode_Implementation(const int32 Agent
 	{
 		Scenario->ResetAgent(*UAV, AgentId);
 	}
+}
+
+void UUAVTrainingEnvironment::RecordPass(const float TargetAGLM, const FVector& OffsetM, const bool bHit, const FSafetyBreakdown& SafetyBreakdown)
+{
+	FPassBucket& Bucket = (TargetAGLM < LowTargetAGLM) ? LowPasses : HighPasses;
+	++Bucket.Passes;
+	Bucket.Hits += bHit ? 1 : 0;
+	Bucket.SumMissM += OffsetM.Size();
+	Bucket.SumOffsetZM += OffsetM.Z;
+	Bucket.SafetyBreakdown.Downward += SafetyBreakdown.Downward;
+	Bucket.SafetyBreakdown.Energy += SafetyBreakdown.Energy;
+	Bucket.SafetyBreakdown.Floor += SafetyBreakdown.Floor;
+	Bucket.SafetyBreakdown.Sum += SafetyBreakdown.Sum;
+	Bucket.SafetyBreakdown.Forward += SafetyBreakdown.Forward;
+
+	if (++PassesSinceReport < PassesPerReport)
+	{
+		return;
+	}
+
+	const auto Describe = [](const FPassBucket& B)
+		{
+			const double N = FMath::Max(B.Passes, 1);
+			//return FString::Printf(TEXT("%d passes, hit %.0f%%, mean miss %.1f m, mean dZ %+.1f m, average safety penalties : Down : %.3f | Forward : %.3f | Floor : %.3f | Energy : %.3f | Sum %.3f "),
+			//	B.Passes, 100.0 * B.Hits / N, B.SumMissM / N, B.SumOffsetZM / N, B.SafetyBreakdown.Downward / N, B.SafetyBreakdown.Forward / N, B.SafetyBreakdown.Floor / N, B.SafetyBreakdown.Energy / N, B.SafetyBreakdown.Sum / N);
+			return FString::Printf(TEXT("%d passes, hit %.0f%% "), B.Passes, 100.0 * B.Hits / N);
+		};
+
+	UE_LOG(LogTemp, Log, TEXT("[Passes] low (<%.0f m AGL): %s | high: %s"),
+		LowTargetAGLM, *Describe(LowPasses), *Describe(HighPasses));
+
+	LowPasses = FPassBucket();
+	HighPasses = FPassBucket();
+	PassesSinceReport = 0;
 }

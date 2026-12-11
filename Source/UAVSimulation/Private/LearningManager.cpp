@@ -62,18 +62,38 @@ bool ALearningManager::SetupLearning()
 	}
 
 	const bool bTraining = (RunMode == ELearningRunMode::Training);
-	// Inference always runs the trained assets as they are.
-	const bool bReinitialize = bTraining && bReinitializeNetworks;
 
 	ULearningAgentsNeuralNetwork* EncoderPtr = EncoderNetwork;
 	ULearningAgentsNeuralNetwork* PolicyPtr = PolicyNetwork;
 	ULearningAgentsNeuralNetwork* DecoderPtr = DecoderNetwork;
+
+	const bool bUsePolicySnapshots = !PolicySnapshot.FilePath.IsEmpty();
+	if (bUsePolicySnapshots)
+	{
+		// Encoder, policy and decoder must come from the same iteration.
+		if (!ensureMsgf((EncoderPtr != nullptr) && (PolicyPtr != nullptr) && (DecoderPtr != nullptr)
+			&& !EncoderSnapshot.FilePath.IsEmpty() && !DecoderSnapshot.FilePath.IsEmpty(),
+			TEXT("Policy snapshot set, but a network asset or the encoder/decoder snapshot path is missing.")))
+		{
+			return false;
+		}
+
+		// Snapshots override the network assets (the weights are written into the assets in memory).
+		EncoderPtr->LoadNetworkFromSnapshot(EncoderSnapshot);
+		PolicyPtr->LoadNetworkFromSnapshot(PolicySnapshot);
+		DecoderPtr->LoadNetworkFromSnapshot(DecoderSnapshot);
+		UE_LOG(LogUAVLearning, Log, TEXT("Policy loaded from snapshot: %s"), *PolicySnapshot.FilePath);
+	}
+
+	// Never reinitialize on top of freshly loaded snapshots.
+	const bool bReinitialize = bTraining && bReinitializeNetworks && !bUsePolicySnapshots;
 
 	Policy = ULearningAgentsPolicy::MakePolicy(
 		ManagerPtr, InteractorPtr, ULearningAgentsPolicy::StaticClass(), TEXT("UAVPolicy"),
 		EncoderPtr, PolicyPtr, DecoderPtr,
 		bReinitialize, bReinitialize, bReinitialize,
 		PolicySettings, Seed);
+
 	if (Policy == nullptr)
 	{
 		return false;
@@ -87,13 +107,25 @@ bool ALearningManager::SetupTraining(ULearningAgentsManager* ManagerPtr, ULearni
 	ULearningAgentsPolicy* PolicyPtr = Policy;
 	ULearningAgentsNeuralNetwork* CriticNetworkPtr = CriticNetwork;
 
+	const bool bUseCriticSnapshot = !CriticSnapshot.FilePath.IsEmpty();
+	if (bUseCriticSnapshot)
+	{
+		if (!ensureMsgf(CriticNetworkPtr != nullptr, TEXT("Critic snapshot set, but no critic network asset.")))
+		{
+			return false;
+		}
+		CriticNetworkPtr->LoadNetworkFromSnapshot(CriticSnapshot);
+		UE_LOG(LogUAVLearning, Log, TEXT("Critic loaded from snapshot: %s"), *CriticSnapshot.FilePath);
+	}
+
 	Critic = ULearningAgentsCritic::MakeCritic(
 		ManagerPtr, InteractorPtr, PolicyPtr, ULearningAgentsCritic::StaticClass(), TEXT("UAVCritic"),
-		CriticNetworkPtr, bReinitializeNetworks, CriticSettings, Seed);
+		CriticNetworkPtr, bReinitializeNetworks && !bUseCriticSnapshot, CriticSettings, Seed);
+
 	if (Critic == nullptr)
 	{
 		return false;
-	}
+	}	
 
 	ULearningAgentsTrainingEnvironment* EnvironmentPtr = ULearningAgentsTrainingEnvironment::MakeTrainingEnvironment(
 		ManagerPtr, UUAVTrainingEnvironment::StaticClass(), TEXT("UAVTrainingEnvironment"));
@@ -194,6 +226,11 @@ void ALearningManager::Tick(float DeltaTime)
 		DrawTargetDebug();
 	}
 
+	if ((RunMode == ELearningRunMode::Inference) && bInferenceUsesScenario && (Scenario != nullptr))
+	{
+		UpdateInferenceTargets();
+	}
+
 	DecisionAccumulator += DeltaTime;
 	// Epsilon: 6 * (1/60) can round to slightly below 0.1 in float.
 	if ((DecisionAccumulator + KINDA_SMALL_NUMBER) < DecisionInterval)
@@ -221,6 +258,46 @@ void ALearningManager::Tick(float DeltaTime)
 	else
 	{
 		Policy->RunInference();
+	}
+}
+
+void ALearningManager::UpdateInferenceTargets()
+{
+	const FBox& Arena = Scenario->GetArenaBounds();
+
+	for (const TWeakObjectPtr<AUAVActor>& WeakUAV : RegisteredUAVs)
+	{
+		AUAVActor* UAV = WeakUAV.Get();
+		if (UAV == nullptr)
+		{
+			continue;
+		}
+
+		const FAgentStateSnapshot State = UAV->GetAgentState();
+		if (!State.bValid)
+		{
+			continue;
+		}
+
+		// Crash or leaving the arena: start a new episode, as in training.
+		const bool bOutOfBounds = Arena.IsValid && !Arena.IsInsideOrOn(State.Body.PositionCm);
+		if (UAV->HasCrashed() || UAV->HasStructuralFailure() || bOutOfBounds)
+		{
+			Scenario->ResetAgent(*UAV, UAV->GetAgentId());
+			continue;
+		}
+
+		// Hit: keep flying and get the next target. Checked every frame; at 60 fps the UAV
+		// moves less than 2 m per frame, well inside the capture radius.
+		const IUAVTarget* Target = UAV->GetCurrentTarget();
+		if ((Target != nullptr) && Target->IsTargetActive())
+		{
+			const float DistanceCm = FVector::Dist(Target->GetTargetWorldLocation(), State.Body.PositionCm);
+			if (DistanceCm <= Target->GetCaptureRadius())
+			{
+				Scenario->RetargetAgent(*UAV, UAV->GetAgentId());
+			}
+		}
 	}
 }
 

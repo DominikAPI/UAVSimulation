@@ -1,3 +1,4 @@
+//UAVActor.h
 #pragma once
 
 #include "FlightComputer.h"
@@ -108,12 +109,12 @@ private:
 	};
 
 	float TestTimer = 0.0f;
+	double StepTestTimeS = 0.0;
 
 	int32 AgentId = INDEX_NONE;
 
 	FVector LastSpecificForceBody = FVector(0.0, 0.0, GRAVITY);
-	bool bStructuralFailure = false;
-
+	std::atomic<bool> bStructuralFailure{ false };
 	bool bIsDestroyed = false;
 
 	TWeakObjectPtr<AActor> CurrentTarget;
@@ -212,7 +213,7 @@ public:
 
 	/** Log every Nth physics step (1 = every step). */
 	UPROPERTY(EditAnywhere, Category = "Debug", meta = (ClampMin = "1"))
-	int32 LogEveryNSteps = 30;
+	int32 LogEveryNSteps = 60;
 
 protected:
 	// Called when the game starts or when spawned
@@ -244,7 +245,7 @@ public:
 
 	void UpdateSensors();
 
-	bool HasStructuralFailure() const { return bStructuralFailure; }
+	bool HasStructuralFailure() const { return bStructuralFailure.load(); }
 
 	int32 GetAgentId() const { return AgentId; }
 
@@ -263,8 +264,10 @@ public:
 	virtual bool IsTargetActive() const override { return !bIsDestroyed; }
 	virtual float GetCaptureRadius() const override { return Wing.SpanM * 100; }
 	IUAVTarget* GetCurrentTarget() const { return Cast<IUAVTarget>(CurrentTarget.Get()); }
+	virtual float GetTargetAGLCm() const override { return GetAGLMeters() * 100.f; }
 
 	bool HasCrashed() const { return bCrashed; }
 	bool HasHitTarget() const { return bHitTarget; }
 	void ClearContactFlags() { bCrashed = false; bHitTarget = false; }
+	bool IsViewTarget() const { return bIsViewTarget.load(std::memory_order_relaxed); }
 };

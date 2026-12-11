@@ -32,23 +32,33 @@ FLiftCoefficients ULiftComponent::ComputeCoefficients(float AlphaRad, const FWin
 	}
 
 	// Separated flow: Viterna-Corrigan post-stall extension.
-	// CL = (CDmax / 2) * sin(2A) + A2 * cos^2(A) / sin(A),  CD = CDmax * sin^2(A)
-	// A2 makes CL continuous at the stall angle. Beyond 90 deg only the flat-plate term remains.
+	// CL = (CDmax / 2) * sin(2A) + A2 * cos^2(A) / sin(A)
+	// CD = CDmax * sin^2(A) + B2 * cos(A)
+	// A2 and B2 make CL and CD continuous at the stall angle. Beyond 90 deg only the flat-plate terms remain.
 	const float CDMax = PostStallMaxDragCoefficient;
 	const float SinA = FMath::Sin(AbsA);
 	const float CosA = FMath::Cos(AbsA);
 
 	float CLMagnitude = 0.5f * CDMax * FMath::Sin(2.0f * AbsA);
+	float CDLift = CDMax * SinA * SinA;
 	if (AbsA < 0.5f * UE_PI)
 	{
 		const float SinS = FMath::Sin(AStall);
 		const float CosS = FMath::Cos(AStall);
-		const float A2 = (CLAlpha * AStall - CDMax * SinS * CosS) * SinS / (CosS * CosS);
+
+		// Attached-flow values at the stall angle (CD excludes CD0, like CDLift).
+		const float CLStall = CLAlpha * AStall;
+		const float CDStall = InducedK * CLStall * CLStall;
+
+		const float A2 = (CLStall - CDMax * SinS * CosS) * SinS / (CosS * CosS);
+		const float B2 = (CDStall - CDMax * SinS * SinS) / CosS;
+
 		CLMagnitude += A2 * CosA * CosA / SinA;
+		CDLift += B2 * CosA;
 	}
 
 	Out.CL = Sign * CLMagnitude;
-	Out.CDLift = CDMax * SinA * SinA;
+	Out.CDLift = CDLift;
 
 	// How deep into the stall are we (drives the pitch break).
 	const float WidthRad = FMath::DegreesToRadians(StallTransitionDeg);

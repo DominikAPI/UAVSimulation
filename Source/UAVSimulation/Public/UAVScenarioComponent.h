@@ -13,9 +13,11 @@ constexpr ECollisionChannel ECC_UAV_Sensor = ECC_GameTraceChannel1;
 UENUM(BlueprintType)
 enum class EUAVCurriculumStage : uint8
 {
-	StaticOpenSky,
-	StaticWithTerrain,
-	MovingStraight
+	StaticHigh,
+	StaticMedium,
+	StaticLow,
+	MovingMedium,
+	MovingLow
 };
 
 /** Decides where agents and their targets start each episode. */
@@ -33,6 +35,9 @@ public:
 	// Height of the terrain/building top below the given XY, in cm.
 	double TraceGroundHeightCm(const FVector2D& XYCm) const;
 
+	// Places a new target for a UAV that keeps flying (inference demo after a hit).
+	void RetargetAgent(AUAVActor& UAV, int32 AgentId);
+
 	// Derive the arena from the landscape bounds at BeginPlay.
 	UPROPERTY(EditAnywhere, Category = "Scenario")
 	bool bArenaFromLandscape = true;
@@ -41,11 +46,19 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Scenario")
 	float ArenaCeilingAboveTerrainM = 4000.f;
 
+	// Share of episodes sampled from an earlier stage (prevents forgetting).
+	UPROPERTY(EditAnywhere, Category = "Scenario", meta = (ClampMin = "0", ClampMax = "1"))
+	float ReplayFraction = 0.25f;
+
+	// The first part of straight, level flight from the spawn must be free of terrain.
+	UPROPERTY(EditAnywhere, Category = "Scenario|Spawn", meta = (ClampMin = "0"))
+	float SpawnClearanceM = 1500.f;
+
 protected:
 	virtual void BeginPlay() override;
 
 	UPROPERTY(EditAnywhere, Category = "Scenario")
-	EUAVCurriculumStage Stage = EUAVCurriculumStage::StaticOpenSky;
+	EUAVCurriculumStage Stage = EUAVCurriculumStage::StaticHigh;
 
 	UPROPERTY(EditAnywhere, Category = "Scenario")
 	FBox ArenaBounds = FBox(FVector(-200000.0, -200000.0, -10000.0), FVector(200000.0, 200000.0, 500000.0));
@@ -62,13 +75,10 @@ protected:
 	int32 Seed = 1234;
 
 	UPROPERTY(EditAnywhere, Category = "Scenario|Spawn")
-	FVector2D SpawnAirspeedMS = FVector2D(50.f, 80.f);
+	FVector2D SpawnAirspeedMS = FVector2D(70.f, 90.f);
 
 	UPROPERTY(EditAnywhere, Category = "Scenario|Spawn")
 	float SpawnThrottle = 0.75f;
-
-	UPROPERTY(EditAnywhere, Category = "Scenario|Target")
-	float MaxTargetElevationDeg = 15.f;
 
 	UPROPERTY(EditAnywhere, Category = "Scenario|Target")
 	float MinTargetAGLM = 30.f;
@@ -76,22 +86,34 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "Scenario|Target")
 	float TargetCaptureRadiusM = 15.f;
 
+	// Moving targets get a heading that keeps them inside the arena for this long.
+	UPROPERTY(EditAnywhere, Category = "Scenario|Target", meta = (ClampMin = 1))
+	float TargetLookaheadS = 60.f;
+
 private:
+	static constexpr int32 MaxPlacementAttempts = 8;
+
 	/** Ranges that depend on the curriculum stage. */
 	struct FStageParams
 	{
 		FVector2D SpawnAGLM;
-		FVector2D TargetDistanceM;
-		float TargetConeDeg;
-		FVector2D TargetSpeedMS;
+		FVector2D TargetDistanceM;        // horizontal
+		FVector2D TargetAGLM;             // above the ground below the target
+		float TargetConeDeg = 0.f;
+		float MaxElevationDeg = 15.f;     // line of sight from the spawn
+		FVector2D TargetSpeedMS = FVector2D::ZeroVector;
+		bool bTargetFollowsTerrain = false;
 	};
 
-	FStageParams GetStageParams() const;
+	EUAVCurriculumStage SampleStage();
+	FStageParams GetStageParams(EUAVCurriculumStage InStage) const;
+
 	FUAVSpawnState SampleUAVSpawn(const FStageParams& Params);
 	void PlaceTarget(AUAVTargetPoint& Target, const FUAVSpawnState& Spawn, const FStageParams& Params);
+	bool IsSegmentClear(const FVector& From, const FVector& To) const;
 	AUAVTargetPoint* GetOrSpawnTarget(int32 AgentId);
 
-	FBox GetSpawnBounds() const { return ArenaBounds.ExpandBy(-ArenaMarginM * 100.0); }
+	FBox GetSpawnBounds() const;
 
 	FRandomStream Rng;
 

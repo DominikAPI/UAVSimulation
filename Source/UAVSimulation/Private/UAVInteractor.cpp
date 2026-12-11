@@ -8,6 +8,17 @@
 
 namespace
 {
+	constexpr float PitchAlpha = 0.5f;
+	constexpr float RollAlpha = 0.5f;
+	constexpr float YawAlpha = 0.5f;
+	constexpr float ThrottleAlpha = 0.3f;   // the engine spools slowly anyway
+	constexpr float SpeedbrakeAlpha = 0.3f;
+
+	float Smooth(const float Previous, const float Target, const float Alpha)
+	{
+		return Previous + Alpha * (Target - Previous);
+	}
+
 	// Guards the flight computer against NaN/Inf coming out of the policy.
 	float SanitizeAxis(const float Value, const float Min, const float Max)
 	{
@@ -40,6 +51,9 @@ namespace
 		float TargetLogDistance = 0.f;                    // [0, ~1]
 		FVector RelativeVelocity = FVector::ZeroVector;   // world, cm/s
 		FVector LOSRate = FVector::ZeroVector;            // world, rad/s
+		float TargetAGL = 0.f;							// [0, 1], log-scaled
+		FVector MissVector = FVector::ZeroVector;		// world, log-compressed length
+		float TimeToGo = 0.f;							// s
 	};
 
 	void CollectSelfData(const AUAVActor& UAV, FUAVObservationData& Data)
@@ -110,6 +124,26 @@ namespace
 
 			// Line-of-sight rotation rate: omega = (r x v_rel) / |r|^2. Units cancel to rad/s.
 			Data.LOSRate = FVector::CrossProduct(RelPos, RelVel) / (DistanceCm * DistanceCm);
+
+			// Same log scale as the own AGL observation (keep the two consistent).
+			const float TargetAGLM = FMath::Max(Target->GetTargetAGLCm() / 100.f, 0.f);
+			Data.TargetAGL = FMath::Loge(1.f + TargetAGLM / 10.f) / FMath::Loge(1.f + 3000.f / 10.f);
+
+			// Zero-effort miss: where the target ends up relative to the UAV at closest approach.
+			const double SpeedSq = RelVel.SizeSquared();
+			const double Tgo = (SpeedSq > KINDA_SMALL_NUMBER) ? FMath::Max(-FVector::DotProduct(RelPos, RelVel) / SpeedSq, 0.0) : 0.0;
+			const FVector Miss = RelPos + RelVel * Tgo;                       // cm
+			// MissZ > 0: at closest approach the target is above the UAV, i.e. the UAV passes below.
+			if (UAV.IsViewTarget())
+			{
+				UE_LOG(LogTemp, Log, TEXT("[Aim] d %.0f m | miss %.1f m, missZ %+.1f m | tgo %.1f s | tgtAGL %.0f m"),
+					DistanceCm / 100.f, Miss.Size() / 100.f, Miss.Z / 100.f, static_cast<float>(Tgo), TargetAGLM);
+			}
+
+			const float MissM = Miss.Size() / 100.f;
+			// Direction keeps the full precision near zero, the log length compresses kilometre-scale misses.
+			Data.MissVector = Miss.GetSafeNormal() * (FMath::Loge(1.f + MissM / 10.f) / FMath::Loge(1.f + 1000.f / 10.f));
+			Data.TimeToGo = FMath::Min(static_cast<float>(Tgo), 30.f);
 		}
 
 		// log(1 + d / 100 m), normalized so MaxDistanceM maps to 1.
@@ -159,6 +193,9 @@ namespace
 		Target.Add("LogDistance", Obs::MakeFloatObservation(Obj, Data.TargetLogDistance));
 		Target.Add("RelVelocity", Obs::MakeVelocityObservation(Obj, Data.RelativeVelocity, Body));
 		Target.Add("LOSRate", Obs::MakeVelocityObservation(Obj, Data.LOSRate, Body));
+		Target.Add("AGL", Obs::MakeFloatObservation(Obj, Data.TargetAGL));
+		Target.Add("Miss", Obs::MakeVelocityObservation(Obj, Data.MissVector, Body));
+		Target.Add("TimeToGo", Obs::MakeFloatObservation(Obj, Data.TimeToGo));
 
 		TMap<FName, FLearningAgentsObservationObjectElement> Root;
 		Root.Add("Self", Obs::MakeStructObservation(Obj, Self));
@@ -200,6 +237,9 @@ void UUAVInteractor::SpecifyAgentObservation_Implementation(
     Target.Add("LogDistance", Obs::SpecifyFloatObservation(InObservationSchema, 1.f));
     Target.Add("RelVelocity", Obs::SpecifyVelocityObservation(InObservationSchema, 10000.f));
     Target.Add("LOSRate", Obs::SpecifyVelocityObservation(InObservationSchema, 0.5f));
+	Target.Add("AGL", Obs::SpecifyFloatObservation(InObservationSchema, 1.f));
+	Target.Add("Miss", Obs::SpecifyVelocityObservation(InObservationSchema, 1.f)); // rotation-only, body frame
+	Target.Add("TimeToGo", Obs::SpecifyFloatObservation(InObservationSchema, 10.f));
 
     TMap<FName, FLearningAgentsObservationSchemaElement> Root;
     Root.Add("Self", Obs::SpecifyStructObservation(InObservationSchema, Self));
@@ -283,17 +323,16 @@ void UUAVInteractor::PerformAgentAction_Implementation(
 		return; // keep the previously latched command
 	}
 
+	const FlightComputer::FlightCommand Previous = UAV->GetLatchedCommand();
+
 	FlightComputer::FlightCommand Command;
-	Command.pitchCommand = static_cast<Float32>(SanitizeAxis(Pitch, -1.f, 1.f));
-	Command.rollCommand = static_cast<Float32>(SanitizeAxis(Roll, -1.f, 1.f));
-	Command.yawCommand = static_cast<Float32>(SanitizeAxis(Yaw, -1.f, 1.f));
+	Command.pitchCommand = static_cast<Float32>(Smooth(Previous.pitchCommand, SanitizeAxis(Pitch, -1.f, 1.f), PitchAlpha));
+	Command.rollCommand = static_cast<Float32>(Smooth(Previous.rollCommand, SanitizeAxis(Roll, -1.f, 1.f), RollAlpha));
+	Command.yawCommand = static_cast<Float32>(Smooth(Previous.yawCommand, SanitizeAxis(Yaw, -1.f, 1.f), YawAlpha));
 
-	// Biased mapping: raw 0 -> 75 % throttle, so exploration happens around high power.
-	// The full range stays reachable: raw -1.5 -> idle, raw +0.5 -> full.
-	Command.throttle = static_cast<Float32>(SanitizeAxis(0.75f + 0.5f * Throttle, 0.f, 1.f));
-
-	// One-sided mapping: raw <= 0 -> fully retracted, so the brake is closed by default.
-	Command.speedbrake = static_cast<Float32>(SanitizeAxis(Speedbrake, 0.f, 1.f));
+	// Biased mapping: raw 0 -> 75 % throttle. One-sided speed brake: raw <= 0 -> retracted.
+	Command.throttle = static_cast<Float32>(Smooth(Previous.throttle, SanitizeAxis(0.75f + 0.5f * Throttle, 0.f, 1.f), ThrottleAlpha));
+	Command.speedbrake = static_cast<Float32>(Smooth(Previous.speedbrake, SanitizeAxis(Speedbrake, 0.f, 1.f), SpeedbrakeAlpha));
 
 	UAV->SetFlightCommand(Command);
 }

@@ -14,6 +14,7 @@ namespace FlightComputer
         const Float32 kLeverMax = 1.0F;
         const Float32 kMinAlphaForScaling = 0.05F; // rad, below this the alpha ratio is too noisy
         const Float32 kMaxDeltaTime = 0.1F;        // s, longer steps (hitches) are clamped
+        const Float32 kRollAuthorityMargin = 0.9F;
     }
 
     FlightComputerConfig FlightComputer::MakeDefaultConfig()
@@ -207,7 +208,7 @@ namespace FlightComputer
         const Float32 loadFactor = -input.specificForce.z / kStandardGravity;
         if (hasPreviousSample && (config.rateFilterTimeConstant > 0.0F))
         {
-            const Float32 filterGain = Min(deltaTime / config.rateFilterTimeConstant, 1.0F);
+            const Float32 filterGain = 1.0F - std::exp(-deltaTime / config.rateFilterTimeConstant);
             const Float32 rawLoadFactorRate = (loadFactor - previousLoadFactor) / deltaTime;
             const Float32 rawAngleOfAttackRate = (input.angleOfAttack - previousAngleOfAttack) / deltaTime;
             loadFactorRate += (rawLoadFactorRate - loadFactorRate) * filterGain;
@@ -292,11 +293,14 @@ namespace FlightComputer
 
     Float32 FlightComputer::UpdateRollAxis(const FlightComputerInput& input, const FlightCommand& command, Float32 deltaTime)
     {
-        const Float32 commandedRollRate = Clamp(command.rollCommand, kSurfaceMin, kSurfaceMax) * config.maxRollRate;
-
-        // Steady roll rate is roughly proportional to airspeed * aileron.
         const Float32 speed = Max(input.airspeed, config.minScheduleAirspeed);
         const Float32 speedScale = config.referenceAirspeed / speed;
+
+        // Never command more roll rate than full aileron can deliver at this airspeed.
+        const Float32 achievableRollRate = config.rollRateEffectiveness * speed * kRollAuthorityMargin;
+        const Float32 rollRateLimit = Min(config.maxRollRate, achievableRollRate);
+        const Float32 commandedRollRate = Clamp(command.rollCommand, kSurfaceMin, kSurfaceMax) * rollRateLimit;
+
         const Float32 rateError = commandedRollRate - input.angularVelocity.x;
 
         const Float32 feedforward = commandedRollRate / (config.rollRateEffectiveness * speed);
@@ -328,7 +332,7 @@ namespace FlightComputer
         // Washout: a steady turn rate passes through, yaw oscillations are damped.
         if (config.yawDamperWashoutTime > 0.0F)
         {
-            const Float32 washoutGain = Min(deltaTime / config.yawDamperWashoutTime, 1.0F);
+            const Float32 washoutGain = 1.0F - std::exp(-deltaTime / config.yawDamperWashoutTime);
             yawRateLowPass += (input.angularVelocity.z - yawRateLowPass) * washoutGain;
         }
         const Float32 yawRateWashedOut = input.angularVelocity.z - yawRateLowPass;

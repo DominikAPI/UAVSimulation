@@ -26,7 +26,7 @@ struct FRaycastRing
 
 	// Maximum detection range, in meters.
 	UPROPERTY(EditAnywhere, Category = "Sensor", meta = (ClampMin = 1))
-	float MaxRangeM = 500.f;
+	float MaxRangeM = 250.f;
 };
 
 UCLASS(ClassGroup = (UAV), meta = (BlueprintSpawnableComponent))
